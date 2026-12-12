@@ -447,6 +447,19 @@ Everything else
 device-side (connect, login, language and RTL rounds, permissions, offline
 mode, per-host gotchas) is in `references/device-driving.md`.
 
+### Evidence required for PR runs
+
+Use the build helper to install the PR head for every required OS. The runtime
+records verified installs automatically. A build-only command or an unverified
+physical iPhone install cannot establish coverage. For each passing device case,
+include its real run-relative capture as a separate word in the step note, e.g.
+`node qc/state.js ABC-123 step phone case-2 pass screenshots/002-result.png`.
+Mark failures and blockers honestly. Use the TC number from plan.md.
+
+After marking report complete, check summary.json before publishing. If coverage
+is incomplete, correct the report and review to match the runtime verdict.
+Never publish a passing comment or label for a blocked or failed summary.
+
 ### Phases 9 to 11: tests, report, publish
 
 Follow `references/unit-tests.md`. The logic worth covering lives under

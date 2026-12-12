@@ -208,6 +208,9 @@ function writeSummary(run) {
     },
   };
   if (fs.existsSync(path.join(run.dir, 'pr-target.json')) || /^PR-\d+$/.test(run.ticket)) {
+    summary.coverage = require('./pr-coverage').validate(run.dir,state,summary);
+    if (summary.coverage.status === 'FAIL') summary.verdict = 'FAIL';
+    if (summary.verdict === 'PASS' && summary.coverage.status === 'BLOCKED') summary.verdict = 'BLOCKED';
     summary.concurrency = require('./concurrency').check(run.dir);
     if (summary.concurrency.status === 'FAIL') summary.verdict = 'FAIL';
     if (summary.verdict === 'PASS' && summary.concurrency.status !== 'PASS') summary.verdict = 'BLOCKED';

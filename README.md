@@ -40,6 +40,19 @@ Full walkthrough: **[docs/SETUP.md](docs/SETUP.md)**
 
 ---
 
+## PR coverage and build checks
+
+PR runs retain the approved test numbers and device columns. The summary
+checks each applicable case for a passing device step and a non-empty evidence
+file. It also checks required phases, the PR commit and the installed build
+flavor for each OS. Native iOS changes need an iOS case. Missing proof results
+in BLOCKED. See the coverage field in `qc-check report <ticket> --json`.
+
+These checks rely on the existing Android install verification and iOS simulator
+container lookup. They cannot attest to the contents of a binary, verify a
+physical iPhone install or judge whether a screenshot proves the expected result.
+Use the updated runtime and workflow together. No new settings are required.
+
 ## Runtime concurrency checks
 
 `qc-check run pr 42` automatically generates concurrency candidates from the PR

@@ -43,7 +43,8 @@ try {
     fs.writeFileSync(path.join(dir,name),'capture '+i);
     cli(['record','ordering','PASS',name,'B wins after A returns']);
     cli(['record','ordering','PASS',name,'duplicate'],false);
-    assert.equal(summary().verdict,i===3?'PASS':'BLOCKED');
+    assert.equal(summary().concurrency.status,i===3?'PASS':'BLOCKED');
+    assert.equal(summary().verdict,'BLOCKED','concurrency alone cannot prove PR coverage');
   }
   cli(['check']);
   assert.equal(check(dir,{...pr,commit:'bad'}).status,'BLOCKED');

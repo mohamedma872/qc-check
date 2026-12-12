@@ -88,7 +88,7 @@ function preflight(host, cfg, env, target) {
 
   // A PR run tells the agent to use these two; an older install lacks them.
   if (target && target.mode === 'pr') {
-    const missing = ['pr.js', 'build.js', 'concurrency.js'].filter((f) => !fs.existsSync(path.join(runtime, f)));
+    const missing = ['pr.js', 'build.js', 'concurrency.js', 'pr-coverage.js'].filter((f) => !fs.existsSync(path.join(runtime, f)));
     if (missing.length === 0) ok('pr runtime', 'pr.js, build.js');
     else bad(problems, `the runtime predates PR runs (no ${missing.join(', ')})`, 'run `qc-check setup` to update it');
   }
@@ -297,6 +297,7 @@ function evidence(host, cfg, target, env, run, runs) {
   info(`  run folder   ${run ? run.dir : '(not opened)'}`);
   if (summary) {
     info(`  verdict      ${summary.verdict || 'no report yet'}`);
+    if (summary.coverage) for (const error of summary.coverage.errors) info('  coverage     ' + error);
     info(`  findings     ${summary.findings.red} red, ${summary.findings.yellow} yellow`);
     info(`  evidence     ${summary.artifacts.screenshots} screenshots, ${summary.artifacts.recordings} recordings, ${summary.artifacts.api} api captures`);
   }

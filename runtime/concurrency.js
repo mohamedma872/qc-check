@@ -103,7 +103,9 @@ function main([cmd, id, status, file, ...notes]) {
           else if (!match && prev.ticket === run.ticket) cases.push({id:c.id, task:c.task, files:[], regression:{run:prev.id}, attempts:[]});
         }
       }
-      plan = {...t, baseSha:base, cases};
+      const files = git('diff','--name-only','-z',base,t.commit,'--').split('\0');
+      const iosChanged = files.some(f => /(^|\/)ios\/|\.(swift|m|mm|entitlements|xib|storyboard)$/i.test(f) && !/\.md$/i.test(f));
+      plan = {...t, baseSha:base, cases, iosChanged};
     }
   } else {
     if (!plan || plan.runId !== run.id || plan.commit !== t.commit) throw Error('Run plan first');
@@ -128,7 +130,7 @@ function main([cmd, id, status, file, ...notes]) {
   console.log(JSON.stringify({plan,result},null,2));
   if (cmd === 'check' && result.status !== 'PASS') process.exitCode = 1;
 }
-module.exports = {bind, check, discover};
+module.exports = {bind, check, discover, evidence};
 if (require.main === module) {
   try { main(process.argv.slice(2)); } catch (e) { console.error(e.message); process.exitCode = 1; }
 }

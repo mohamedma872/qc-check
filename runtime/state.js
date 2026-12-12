@@ -273,6 +273,9 @@ switch (cmd) {
     requireStatus(status);
     const state = load() || fresh();
     requirePlanApproved(state, phase, status);
+    if (phase === 'test-plan' && status === 'pass' && fs.existsSync(path.join(run.dir,'pr-target.json'))) {
+      require('./pr-coverage').capture(run.dir,state,config.loadConfig());
+    }
     const prev = state.phases[phase] || {};
     state.phases[phase] = { ...prev, status, updatedAt: new Date().toISOString(), ...(note ? { note } : {}) };
     // starting a phase seeds its default sub-steps so progress is visible from step one
