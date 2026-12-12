@@ -23,6 +23,8 @@ function evaluate(summary, root) {
     if (coverage.status !== 'PASS') errors.push('concurrency: ' + coverage.reason);
   }
   const state = root && readState(root);
+  if (root && (isPR || summary.ticket === 'FULL-SWEEP' || summary.spec) &&
+      require('./spec').check(root,state).status !== 'PASS') errors.push('spec coverage incomplete');
   if (!summary.phases || typeof summary.phases !== 'object' || !Object.keys(summary.phases).length) errors.push('missing phases');
   else for (const [phase, status] of Object.entries(summary.phases)) {
     const s = String(status).toLowerCase();

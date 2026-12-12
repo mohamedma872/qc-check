@@ -96,7 +96,7 @@ const config = require('./config.js');
 const runs = require('./runs.js');
 
 const ticket = ticketArg.toUpperCase();
-if (!config.validateTicket(ticket)) {
+if (ticket !== 'FULL-SWEEP' && !/^PR-\d+$/.test(ticket) && !config.validateTicket(ticket)) {
   console.error(`"${ticketArg}" is not a valid ticket id for this repo - see tracker.ticketPattern in qc.config.json (e.g. ABC-123)`);
   process.exit(1);
 }
@@ -275,6 +275,9 @@ switch (cmd) {
     requirePlanApproved(state, phase, status);
     if (phase === 'test-plan' && status === 'pass' && fs.existsSync(path.join(run.dir,'pr-target.json'))) {
       require('./pr-coverage').capture(run.dir,state,config.loadConfig());
+    }
+    if (phase === 'test-plan' && status === 'pass' && (ticket === 'FULL-SWEEP' || fs.existsSync(path.join(run.dir,'pr-target.json')))) {
+      require('./spec').pin(config.loadConfig().repoRoot,run,state);
     }
     const prev = state.phases[phase] || {};
     state.phases[phase] = { ...prev, status, updatedAt: new Date().toISOString(), ...(note ? { note } : {}) };

@@ -86,6 +86,9 @@ function preflight(host, cfg, env, target) {
   if (fs.existsSync(path.join(runtime, 'driver.js'))) ok('runtime', runtime);
   else bad(problems, `runtime missing at ${runtime}`, 'run `qc-check setup` to install it');
 
+  if (['pr','sweep'].includes(target?.mode) && !fs.existsSync(path.join(runtime,'spec.js'))) {
+    bad(problems,'spec runtime missing','update the installed runtime with qc-check setup');
+  }
   // A PR run tells the agent to use these two; an older install lacks them.
   if (target && target.mode === 'pr') {
     const missing = ['pr.js', 'build.js', 'concurrency.js', 'pr-coverage.js'].filter((f) => !fs.existsSync(path.join(runtime, f)));
@@ -334,6 +337,14 @@ async function run(args) {
   // The PR is read now (read-only), so the run folder is named after the ticket
   // id it resolves to and the prompt can name the branch under test.
   if (target.mode === 'pr') target = resolvePrTarget(host, target);
+  if (['pr','sweep'].includes(target.mode)) {
+    target.sources = {};
+    for (const name of ['brd','figma']) {
+      if (args[name] === undefined) continue;
+      if (typeof args[name] !== 'string' || !args[name].trim()) fail('Missing source for --' + name);
+      target.sources[name] = args[name];
+    }
+  }
   if (target.mode === 'ticket' && !validTicket(cfg, target.id)) {
     fail(
       `"${target.id}" does not match tracker.ticketPattern ` +
@@ -426,6 +437,18 @@ async function run(args) {
         prior?.base !== target.pr.targetBranch)) theRun = runs.openRun({ticket:key, env, fresh:true});
     concurrency.bind(theRun, target.pr);
   }
+  if (target.mode === 'sweep' || target.mode === 'pr') {
+    const specState = require(path.join(host,RUNTIME_DIR,'spec.js')).inspect(host);
+    let priorState;
+    try { priorState = JSON.parse(fs.readFileSync(path.join(theRun.dir,'state.json'),'utf8')); } catch {}
+    if (priorState && (priorState.phases?.report?.status === 'pass' ||
+        (priorState.phases?.['test-plan']?.status === 'pass' && (!priorState.spec ||
+         priorState.spec.revision !== specState.revision || specState.changed?.length || Object.keys(target.sources).length)))) {
+      theRun = runs.openRun({ticket:key,env,fresh:true});
+      if (target.mode === 'pr') require(path.join(host,RUNTIME_DIR,'concurrency.js')).bind(theRun,target.pr);
+    }
+    info('  requirements  ' + specState.status + ' ' + (specState.revision || 'first specification'));
+  }
   prompt = buildPrompt({ host, cfg, target, headless, env, runDir: theRun.dir });
   const childEnv = { ...process.env, QC_ENV: env, QC_RUN_DIR: theRun.dir };
   if (headless) childEnv.QC_EVAL = '1';
@@ -460,7 +483,7 @@ async function run(args) {
   }
 
   process.exitCode = result.code;
-  if (headless && target.mode === 'pr' && !result.code && runs.writeSummary(theRun).verdict !== 'PASS') {
+  if (headless && ['pr','sweep'].includes(target.mode) && !result.code && runs.writeSummary(theRun).verdict !== 'PASS') {
     process.exitCode = 1;
   }
 }
@@ -482,6 +505,8 @@ Targets
 Options
   --dir <path>      use this repository instead of the current one
   --env <name>      the environment to test; build, backend and account follow it
+  --brd <path>      optional business requirements document for a PR or sweep
+  --figma <source>  optional Figma design link or local export for a PR or sweep
   --allow-protected required to target a protected environment such as prod
   --headless        no questions: auto-approve the plan, no commits, no publishing
   --agent <kind>    override agent.kind for this run: claude, codex, custom, none
@@ -499,6 +524,7 @@ directory, so \`qc-check run <same target>\` picks up where it stopped.
 Examples
   qc-check run ABC-123
   qc-check run pr 42
+  qc-check run all --brd docs/BRD.pdf --figma <design-link-or-export>
   qc-check run all --headless
   qc-check run fix ABC-123 --agent codex
   qc-check run ABC-123 --dry-run`);

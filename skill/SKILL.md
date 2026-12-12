@@ -28,6 +28,13 @@ at the host repository root, cited below as `config.<path>`.
 
 Everything below still governs progress, resume, and gates.
 
+## Shared requirements for PRs and full sweeps
+
+Before the test plan on every PR and full sweep, run `node qc/spec.js status`
+and follow `references/spec.md`. Create a missing spec even if no BRD is
+available. Reuse the reviewed requirements on subsequent runs. This workflow
+also permits writing the run's spec-draft.json and requirements.json.
+
 ## Core principle: be ADAPTIVE, not prescriptive
 
 The app changes; selectors and flows drift. Never assume a hardcoded selector

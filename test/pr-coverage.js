@@ -44,6 +44,11 @@ try {
   save('install-ios.json',{...install,platform:'ios',sha:'other'});
   assert.equal(check(),'BLOCKED');
   save('install-ios.json',{...install,platform:'ios'});
+  const spec = require('../runtime/spec');
+  const saved = spec.publish(dir,{parent:null,sources:[{id:'A',kind:'ticket',ref:'ABC-1',version:'1'}],
+    requirements:[{id:'R1',feature:'Cart',when:'Tap',expected:'One',status:'confirmed',refs:[{source:'A',location:'AC1'}]}]});
+  save('requirements.json',{revision:saved.revision,coverage:{R1:['case-1']}});
+  spec.pin(dir,{dir,ticket:state.ticket},state);
   save('state.json',state);
   save('report.md','## Overall: PASS');
   save('concurrency.json',{...target,review:'No async code',cases:[]});

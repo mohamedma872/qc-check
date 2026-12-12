@@ -1,0 +1,127 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const hash = data => crypto.createHash('sha256').update(data).digest('hex');
+const read = file => JSON.parse(fs.readFileSync(file,'utf8'));
+const nonempty = value => typeof value === 'string' && value.trim().length > 0;
+const folder = root => path.join(root,'.qc-spec');
+const active = root => path.join(folder(root),'current.json');
+function load(root) {
+  if (!fs.existsSync(active(root))) return null;
+  const spec = read(active(root));
+  const {revision,...body} = spec;
+  if (hash(JSON.stringify(body)) !== revision) throw Error('Spec checksum mismatch. Restore the saved revision before updating.');
+  return spec;
+}
+function sourceHash(root,source) {
+  if (!source.file) return null;
+  if (!nonempty(source.file) || path.isAbsolute(source.file)) throw Error('Use a repository-relative source file');
+  const file = path.resolve(root,source.file);
+  if (!file.startsWith(path.resolve(root)+path.sep) || !fs.realpathSync(file).startsWith(fs.realpathSync(root)+path.sep))
+    throw Error('Source outside project');
+  return hash(fs.readFileSync(file));
+}
+function inspect(root) {
+  const spec = load(root);
+  if (!spec) return {status:'CREATE',revision:null};
+  const changed = [], unavailable = [];
+  for (const source of spec.sources) {
+    if (!source.file) continue;
+    try { if (sourceHash(root,source) !== source.digest) changed.push(source.id); }
+    catch { unavailable.push(source.id); }
+  }
+  return {status:changed.length?'UPDATE':'REUSE',revision:spec.revision,changed,unavailable,
+    remote:spec.sources.filter(s=>!s.file).map(s=>s.id)};
+}
+function publish(root,draft) {
+  const dir = folder(root);
+  fs.mkdirSync(dir,{recursive:true});
+  const lock = path.join(dir,'writing.lock');
+  const fd = fs.openSync(lock,'wx');
+  try {
+    const old = load(root);
+    if (draft.parent !== (old?.revision || null)) throw Error('Spec changed. Read current.json and reconcile before retrying.');
+    const ids = new Set(), refs = new Map();
+    const key = id => typeof id === 'string' && /^[A-Za-z][A-Za-z0-9._-]*$/.test(id);
+    if (!Array.isArray(draft.sources) || !draft.sources.length || !Array.isArray(draft.requirements) || !draft.requirements.length)
+      throw Error('Sources and requirements are required');
+    const sources = draft.sources.map(s=>{
+      if (!key(s.id) || refs.has(s.id) || !['brd','figma','ticket','test','code','contract','qa'].includes(s.kind) ||
+          !nonempty(s.ref) || !nonempty(s.version)) throw Error('Invalid source, duplicate ID or missing revision');
+      refs.set(s.id,s.kind);
+      return {id:s.id,kind:s.kind,ref:s.ref,version:s.version,...(s.file?{file:s.file,digest:sourceHash(root,s)}:{})};
+    });
+    const requirements = draft.requirements.map(r=>{
+      if (!key(r.id) || ids.has(r.id) || ![r.feature,r.when,r.expected].every(nonempty) ||
+          !['confirmed','inferred','conflict','unknown','retired'].includes(r.status) ||
+          !Array.isArray(r.refs) || !r.refs.length || !r.refs.every(x=>refs.has(x.source) && nonempty(x.location)))
+        throw Error('Invalid requirement or citation: '+r.id);
+      if (r.status==='confirmed' && !r.refs.some(x=>['brd','figma','ticket','contract'].includes(refs.get(x.source))))
+        throw Error('Implementation alone cannot confirm '+r.id);
+      ids.add(r.id);
+      return {id:r.id,feature:r.feature,when:r.when,expected:r.expected,status:r.status,refs:r.refs.map(({source,location})=>({source,location}))};
+    });
+    for (const r of old?.requirements || []) if (!ids.has(r.id)) throw Error('Preserve unrelated requirements. Explicitly retire '+r.id+' with a citation.');
+    if (old && JSON.stringify([sources,requirements])===JSON.stringify([old.sources,old.requirements])) return old;
+    const body = {parent:draft.parent,sources,requirements};
+    const revision = hash(JSON.stringify(body));
+    const spec = {...body,revision};
+    const data = JSON.stringify(spec,null,2)+'\n';
+    const archive = path.join(dir,revision+'.json');
+    if (!fs.existsSync(archive)) fs.writeFileSync(archive,data,{flag:'wx'});
+    fs.writeFileSync(active(root)+'.tmp',data);
+    fs.renameSync(active(root)+'.tmp',active(root));
+    return spec;
+  } finally { fs.closeSync(fd); fs.unlinkSync(lock); }
+}
+function pin(root,run,state) {
+  const spec = load(root);
+  if (!spec || inspect(root).changed.length) throw Error('Create or update the spec before approving the plan');
+  const map = read(path.join(run.dir,'requirements.json'));
+  const sweep = run.ticket==='FULL-SWEEP';
+  if (map.revision !== spec.revision || !map.coverage || !Object.keys(map.coverage).length) throw Error('Missing or stale requirements mapping');
+  const live = new Map(spec.requirements.filter(r=>r.status!=='retired').map(r=>[r.id,r]));
+  if (sweep && [...live.keys()].some(id=>!Object.hasOwn(map.coverage,id))) throw Error('Sweep must include every active requirement');
+  for (const [id,steps] of Object.entries(map.coverage)) {
+    if (!live.has(id) || !Array.isArray(steps) || !steps.length ||
+        !steps.every(step=> typeof step==='string' && (sweep ? /^s-[a-z0-9-]+$/.test(step) : Object.hasOwn(state.approvedCoverage.rows,step))))
+      throw Error('Invalid requirement or test mapping: '+id);
+  }
+  fs.writeFileSync(path.join(run.dir,'spec.json'),JSON.stringify(spec,null,2)+'\n');
+  state.spec = {revision:spec.revision,coverage:map.coverage};
+}
+function check(dir,state) {
+  try {
+    const {revision,...body} = read(path.join(dir,'spec.json'));
+    if (!revision || revision !== state.spec.revision || hash(JSON.stringify(body))!==revision) throw Error('Missing or changed spec');
+    const entries = Object.entries(state.spec.coverage);
+    if (!entries.length) throw Error('No mapped requirements');
+    const blocked = [], inferred = [], failed = [];
+    for (const [id,steps] of entries) {
+      const r = body.requirements.find(x=>x.id===id);
+      if (r?.status==='inferred') inferred.push(id);
+      if (!r || ['conflict','unknown','retired'].includes(r.status)) blocked.push(id);
+      if (state.ticket==='FULL-SWEEP') for (const step of steps) {
+        const result = state.phases?.phone?.steps?.[step];
+        if (result?.status==='fail') failed.push(id);
+        else if (result?.status!=='pass' || !String(result.note||'').split(/\s+/).some(f=>require('./concurrency').evidence(dir,f))) blocked.push(id);
+      }
+    }
+    return {revision,mapped:entries.length,inferred,blocked:[...new Set(blocked)],failed:[...new Set(failed)],
+      status:failed.length?'FAIL':blocked.length?'BLOCKED':'PASS'};
+  } catch { return {status:'BLOCKED',reason:'Missing or invalid specification snapshot or mapping'}; }
+}
+module.exports = {load,inspect,publish,pin,check};
+if (require.main===module) {
+  try {
+    const root = require('./config').loadConfig().repoRoot;
+    const cmd = process.argv[2] || 'status';
+    if (cmd==='save') {
+      const run = require('./runs').currentRun();
+      if (!run) throw Error('No active run');
+      publish(root,read(path.join(run.dir,'spec-draft.json')));
+    } else if (cmd!=='status') throw Error('Usage: node qc/spec.js status|save');
+    console.log(JSON.stringify(inspect(root),null,2));
+  } catch (e) { console.error(e.message); process.exitCode=1; }
+}

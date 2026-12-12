@@ -40,6 +40,35 @@ Full walkthrough: **[docs/SETUP.md](docs/SETUP.md)**
 
 ---
 
+## One app specification across PRs and sweeps
+
+Start with either command. When a specification is missing the agent creates
+one from accessible sources. A PR starts with the affected features and a
+sweep fills in uncovered journeys. Pass a BRD and a Figma link or export once
+if you have them. No new project settings are required.
+
+```bash
+qc-check run pr 42 --brd docs/BRD.pdf --figma docs/design.pdf
+qc-check run all
+qc-check run pr 43
+```
+
+The agent reads the actual documents using its available tools. A private
+Figma link requires existing access. Without it, use a local export. With only
+tests or code, QC records inferred expectations. Unknown and conflicting
+requirements in scope block PASS. The normal plan review includes the mapping.
+
+The app repository's `.qc-spec/current.json` contains stable requirement IDs,
+preconditions, expected results, source versions and citations. Revision files
+sit beside it. These files are local to the checkout. For shared CI or another
+checkout, persist the directory in your private project or a private CI cache.
+Review its contents before sharing. QC does not upload your sources.
+
+Local document changes are detected by SHA256. Remote versions depend on what
+the agent can access. Supply updated links or exports with the same options.
+Each run snapshots its revision so future edits cannot rewrite previous results.
+See the [spec workflow](skill/references/spec.md) for the data format.
+
 ## PR coverage and build checks
 
 PR runs retain the approved test numbers and device columns. The summary

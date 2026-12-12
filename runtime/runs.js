@@ -215,6 +215,11 @@ function writeSummary(run) {
     if (summary.concurrency.status === 'FAIL') summary.verdict = 'FAIL';
     if (summary.verdict === 'PASS' && summary.concurrency.status !== 'PASS') summary.verdict = 'BLOCKED';
   }
+  if (summary.coverage || run.ticket === 'FULL-SWEEP') {
+    summary.spec = require('./spec').check(run.dir,state);
+    if (summary.spec.status === 'FAIL') summary.verdict = 'FAIL';
+    if (summary.verdict === 'PASS' && summary.spec.status !== 'PASS') summary.verdict = 'BLOCKED';
+  }
   fs.writeFileSync(path.join(run.dir, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`);
   return summary;
 }
