@@ -404,6 +404,25 @@ async function cmdDisconnect() {
   console.log('OK: session closed');
 }
 
+async function rapidTap(opts) {
+  const {sessionId, platform, flavor} = loadSession();
+  if (config().isProtectedEnv(config().activeEnv()) || (flavor && config().isProtectedEnv(flavor))) {
+    throw Error('Rapid taps are disabled on protected environments');
+  }
+  const point = await resolvePoint(sessionId, platform, opts);
+  if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) throw Error('Missing tap target');
+  const actions = [{type:'pointerMove', duration:0, x:Math.round(point.x), y:Math.round(point.y)}];
+  for (let i = 0; i < 2; i++) {
+    if (i) actions.push({type:'pause', duration:60});
+    actions.push({type:'pointerDown', button:0}, {type:'pause', duration:40}, {type:'pointerUp', button:0});
+  }
+  const res = await appiumRequest('POST', '/session/' + sessionId + '/actions', {
+    actions:[{type:'pointer',id:'finger1',parameters:{pointerType:'touch'},actions}],
+  });
+  if (res?.value !== null) throw Error('Appium did not confirm rapid taps');
+  console.log('OK: sent two taps. Verify the resulting state and write count.');
+}
+
 async function cmdTap({ selector, text, x, y, within, index }) {
   const { sessionId, platform } = loadSession();
 
@@ -1888,6 +1907,7 @@ Commands:
                                                   (default: app.defaultFlavor)
                       --skip-health               Skip the Android health pre-check
   disconnect                                      End session
+  rapid-tap           --selector <testID>         Two fast taps on a safe, stable target in a test environment
   tap                 --selector <testID>         Tap by testID (accessibility id, then resource-id)
                       --text "Label"              Tap by visible text
                       --within <testID>           Scope the search to the given element's bounds
@@ -2020,6 +2040,7 @@ Environment:
 const COMMANDS = {
   connect: cmdConnect,
   disconnect: cmdDisconnect,
+  'rapid-tap': rapidTap,
   tap: cmdTap,
   'tap-text': cmdTap,
   'long-press': cmdLongPress,

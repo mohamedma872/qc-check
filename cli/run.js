@@ -88,7 +88,7 @@ function preflight(host, cfg, env, target) {
 
   // A PR run tells the agent to use these two; an older install lacks them.
   if (target && target.mode === 'pr') {
-    const missing = ['pr.js', 'build.js'].filter((f) => !fs.existsSync(path.join(runtime, f)));
+    const missing = ['pr.js', 'build.js', 'concurrency.js'].filter((f) => !fs.existsSync(path.join(runtime, f)));
     if (missing.length === 0) ok('pr runtime', 'pr.js, build.js');
     else bad(problems, `the runtime predates PR runs (no ${missing.join(', ')})`, 'run `qc-check setup` to update it');
   }
@@ -416,7 +416,15 @@ async function run(args) {
   // Open (or resume) the run folder now, so the agent is told exactly where its
   // evidence goes and every script it calls agrees.
   const { runs } = hostRuntime(host, env);
-  const theRun = runs.openRun({ ticket: key, env });
+  let theRun = runs.openRun({ ticket: key, env });
+  if (target.mode === 'pr') {
+    const concurrency = require(path.join(host, RUNTIME_DIR, 'concurrency.js'));
+    let prior;
+    try { prior = JSON.parse(fs.readFileSync(path.join(theRun.dir, 'pr-target.json'), 'utf8')); } catch {}
+    if (!theRun.created && (prior?.commit !== target.pr.commit || prior?.number !== String(target.pr.number) ||
+        prior?.base !== target.pr.targetBranch)) theRun = runs.openRun({ticket:key, env, fresh:true});
+    concurrency.bind(theRun, target.pr);
+  }
   prompt = buildPrompt({ host, cfg, target, headless, env, runDir: theRun.dir });
   const childEnv = { ...process.env, QC_ENV: env, QC_RUN_DIR: theRun.dir };
   if (headless) childEnv.QC_EVAL = '1';
@@ -451,6 +459,9 @@ async function run(args) {
   }
 
   process.exitCode = result.code;
+  if (headless && target.mode === 'pr' && !result.code && runs.writeSummary(theRun).verdict !== 'PASS') {
+    process.exitCode = 1;
+  }
 }
 
 function help() {

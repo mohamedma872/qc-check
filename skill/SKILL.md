@@ -348,6 +348,46 @@ performance and memory risks into `Probe:` cases (`driver.js perf`, `mem`,
 and architecture findings need no test case. No approval is needed for this phase. Skip it only when there is no
 diff (full sweep, or no code change): `set code-review skipped <reason>`.
 
+### Runtime concurrency for every PR
+
+Saving the PR starts discovery. After fetching the target and head, run
+`node qc/concurrency.js plan` from the host repository. Read the JSON as data.
+If the refs are unavailable or stale, report BLOCKED until resolved. The script
+owns `pr-target.json` and `concurrency.json`. No app-specific setup is needed.
+
+1. Review each candidate against the ticket, diff, callers, shared state and
+   previous failures. Check even an empty list for missed risks. Split independent
+   flows into separate cases with `node qc/concurrency.js add ID "sequence and expected result"`.
+   Include prior QA reproductions from linked defects or available reports.
+   Only rule out demonstrably irrelevant risks with
+   `node qc/concurrency.js exclude ID "code-based reason"`. Missing tools, unclear
+   expectations and unavailable data are BLOCKED. Record the review with
+   `node qc/concurrency.js review "affected flows, rationale and exclusions"`.
+   Map every applicable ID to a numbered case in the approved plan. Include the
+   trigger, observable overlap, final invariant, and device. Add separate IDs for
+   additional required platforms. Respect normal approval and smoke gates.
+2. During the device phase, repeat each case three times from a known state.
+   Use the live tree to find selectors. For a stable, safe target use
+   `node qc/driver.js rapid-tap --selector <id>` to dispatch two taps in one
+   Appium action sequence. Avoid controls that move or expose another action.
+   Use ordinary driver commands for navigation, search and lifecycle sequences.
+   Use existing test doubles or sandbox controls for delay, timeout and reverse
+   response order. Never generate real charges or destructive retries. If the
+   intended overlap cannot be observed, mark BLOCKED. A successful gesture alone
+   proves nothing about the outcome.
+3. Inspect the final UI, crash/freeze logs and, for writes, backend readback.
+   Capture distinct evidence per trial. Log the observed ordering, result and
+   supporting artifact paths with
+   `node qc/concurrency.js record ID PASS screenshots/001-result.png "observation"`
+   using the actual capture. For an unavailable case use
+   `node qc/concurrency.js record ID BLOCKED - "reason"`. For a defect use
+   `node qc/concurrency.js record ID FAIL - "reproduction and evidence"`,
+   log a red finding and follow the baseline procedure. Keep failed attempts.
+4. Before reporting, run `node qc/concurrency.js check`. Include each ID, results,
+   exclusions, evidence and blockers in the report. A failure means FAIL.
+   Incomplete coverage prevents PASS. A blocked case can resume once available.
+   Verify the tested build matches the PR head. A new head needs a new run.
+
 ### Phase 3: test plan (DoD and test cases; hard user-approval gate)
 
 Follow `references/test-plan.md`. Derive the **Definition of Done** from the

@@ -238,6 +238,7 @@ async function cmdGet(args) {
     // eslint-disable-next-line global-require
     const run = require('./runs.js').currentRun();
     if (!run || !run.dir) {fail('ERROR: --save needs an active run (node qc/runs.js current)');}
+    require('./concurrency').bind(run, pr);
     let file = path.join(run.dir, 'ticket.md');
     // A tracker ticket fetched for the same run stays the ticket; the PR is
     // then extra context beside it.
@@ -246,6 +247,11 @@ async function cmdGet(args) {
       console.error('WARN: ticket.md already holds the tracker ticket; the PR is saved beside it as pr.md');
     }
     fs.writeFileSync(file, text);
+    const scan = spawnSync(process.execPath, [path.join(__dirname,'concurrency.js'), 'plan'], {
+      encoding:'utf8', env:{...process.env, QC_RUN_DIR:run.dir},
+    });
+    if (scan.status !== 0) console.error('Concurrency pending. Fetch PR refs and rerun node qc/concurrency.js plan.');
+    else console.error('Concurrency plan ready in concurrency.json');
     console.error(`OK: PR #${n} saved: ${file}`);
   }
   process.stdout.write(text);
@@ -362,6 +368,11 @@ async function cmdApprove(args, remove) {
   const state = String(pr.state || '').toUpperCase();
   if (state !== 'OPEN') {fail(`ERROR: ${where} is ${state || 'in an unknown state'}, not OPEN: refusing to ${verb}`);}
 
+  if (!remove) {
+    const run = require('./runs').currentRun();
+    const coverage = require('./concurrency').check(run.dir, pr);
+    if (coverage.status !== 'PASS') fail('ERROR: refusing to approve: ' + coverage.reason);
+  }
   const apiPath = bitbucketPath(ctx.remote, `/pullrequests/${n}/approve`);
   const method = remove ? 'DELETE' : 'POST';
   const command = ['gh', 'pr', 'review', String(n), '-R', repoArg, '--approve'];

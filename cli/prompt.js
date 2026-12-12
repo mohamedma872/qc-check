@@ -126,6 +126,7 @@ function prTargetSection(target) {
     );
   }
   out.push(
+    '- After fetching the PR refs and saving the PR, run node qc/concurrency.js plan. Follow the runtime concurrency section in the workflow before approving the plan and during device testing. Run node qc/concurrency.js check before reporting.',
     `- Build: \`node ${RUNTIME_DIR}/build.js prepare --branch ${pr.sourceBranch}\`, then`,
     `  \`node ${RUNTIME_DIR}/build.js run --platform android\` (and/or ios). It builds in its own`,
     '  worktree, skips an unchanged commit and fails with ERROR: when the install did not',
@@ -348,7 +349,7 @@ function layoutSection(host, cfg) {
   out.push(`Run every \`node ${RUNTIME_DIR}/...\` command from there.`);
   out.push('');
   out.push('Runtime scripts (each takes --help):');
-  for (const f of ['driver.js', 'dump-tree.js', 'api.js', 'config.js', 'state.js', 'cost.js', 'runs.js', 'pr.js', 'build.js', 'review-scan.js']) {
+  for (const f of ['driver.js', 'dump-tree.js', 'api.js', 'config.js', 'state.js', 'cost.js', 'runs.js', 'pr.js', 'build.js', 'review-scan.js', 'concurrency.js']) {
     out.push(`  ${path.join(host, RUNTIME_DIR, f)}`);
   }
   out.push(`  ${path.join(host, RUNTIME_DIR, 'record.sh')}`);

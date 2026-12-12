@@ -16,6 +16,10 @@ function evaluate(summary, root) {
   for (const key of ['ticket','environment','runId','startedAt']) {
     if (typeof summary[key] !== 'string' || !summary[key].trim()) errors.push('missing ' + key);
   }
+  if (root && (summary.concurrency || /^PR-\d+$/.test(summary.ticket) || fs.existsSync(path.join(root,'pr-target.json')))) {
+    const coverage = require('./concurrency').check(root);
+    if (coverage.status !== 'PASS') errors.push('concurrency: ' + coverage.reason);
+  }
   const state = root && readState(root);
   if (!summary.phases || typeof summary.phases !== 'object' || !Object.keys(summary.phases).length) errors.push('missing phases');
   else for (const [phase, status] of Object.entries(summary.phases)) {

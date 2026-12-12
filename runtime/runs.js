@@ -73,7 +73,10 @@ function openRun({ ticket, env = config.activeEnv(), fresh = false } = {}) {
     if (candidate && fs.existsSync(path.join(root, candidate))) id = candidate;
   }
   const created = !id;
-  if (!id) id = newRunId();
+  if (!id) {
+    id = newRunId();
+    for (let i = 1; fs.existsSync(path.join(root, id)); i++) id = newRunId() + '-' + i;
+  }
 
   const run = runInfo(ticket, env, id);
   ensureDirs(run);
@@ -204,6 +207,11 @@ function writeSummary(run) {
       state: 'state.json',
     },
   };
+  if (fs.existsSync(path.join(run.dir, 'pr-target.json')) || /^PR-\d+$/.test(run.ticket)) {
+    summary.concurrency = require('./concurrency').check(run.dir);
+    if (summary.concurrency.status === 'FAIL') summary.verdict = 'FAIL';
+    if (summary.verdict === 'PASS' && summary.concurrency.status !== 'PASS') summary.verdict = 'BLOCKED';
+  }
   fs.writeFileSync(path.join(run.dir, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`);
   return summary;
 }

@@ -40,6 +40,22 @@ Full walkthrough: **[docs/SETUP.md](docs/SETUP.md)**
 
 ---
 
+## Runtime concurrency checks
+
+`qc-check run pr 42` automatically generates concurrency candidates from the PR
+diff. No new configuration or flags are required. Existing installations need
+the updated runtime and workflow. The agent checks the candidates against the
+ticket and real app, adds missed flows and records exclusions. The runtime
+requires three evidenced passes per applicable case. See the
+[device workflow](skill/SKILL.md#runtime-concurrency-for-every-pr).
+
+The scanner uses heuristics. The agent verifies the actual overlap and outcome.
+A missing simulator, unavailable sandbox, uncertain business rule or inability
+to force the required response order leaves the case BLOCKED. A failed trial
+keeps the run failed. Prior failed scenarios in local run history are surfaced
+for related changes. No external defect tracker synchronization is required.
+Reports include `concurrency.json` alongside the existing summary and evidence.
+
 ## Why this exists
 
 Most AI test tooling writes scripts. This drives the actual build on an actual

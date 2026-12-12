@@ -454,6 +454,20 @@ async function endToEnd() {
   };
 
   try {
+    await check('rapid-tap sends both taps in one request and refuses production', async () => {
+      const assert = require('node:assert/strict');
+      const args = ['rapid-tap','--x','12','--y','44'];
+      const r = await runDriver(host,args);
+      assert.equal(r.status,0,r.out);
+      const req = state.bodies.pop();
+      assert.equal(req.url,'/session/S1/actions');
+      const actions = JSON.parse(req.body).actions[0].actions;
+      assert.equal(actions.filter(a => a.type === 'pointerDown').length,2);
+      assert.equal(actions.filter(a => a.type === 'pointerUp').length,2);
+      const count = state.bodies.length;
+      assert.notEqual((await runDriver(host,args,{QC_ENV:'production'})).status,0);
+      assert.equal(state.bodies.length,count);
+    });
     await check('input --class --index --credential types the value via the request body only', async () => {
       const r = await runDriver(host, ['input', '--class', 'android.widget.EditText', '--index', '1', '--credential', 'password']);
       assert(r.status === 0, `exit ${r.status}: ${r.out}`);
