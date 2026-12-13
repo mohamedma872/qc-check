@@ -42,6 +42,45 @@ Full walkthrough: **[docs/SETUP.md](docs/SETUP.md)**
 
 ---
 
+## Full-app sweep with a BRD and Figma
+
+After [setup](docs/SETUP.md), run **one** of these commands from your mobile
+app repository. You can start with a sweep before testing any PR.
+
+**With a Figma link**, replace the example URL with a design your agent can
+open. Keep the quotes so the shell preserves the full link.
+
+```bash
+qc-check run all --brd "docs/BRD.pdf" --figma "https://www.figma.com/design/YOUR_FILE_ID"
+```
+
+**With a local Figma export**, use this command if the agent cannot open the
+private design. Replace both paths with the files in your project.
+
+```bash
+qc-check run all --brd "docs/BRD.pdf" --figma "docs/Figma.pdf"
+```
+
+Review the generated plan before device testing. Check that business rules
+cite BRD sections and visual expectations cite Figma frames or export pages.
+Missing or conflicting requirements in scope block a passing verdict.
+
+**Inspect the sweep report** for the specification revision and test evidence.
+
+```bash
+qc-check report FULL-SWEEP --json
+qc-check report FULL-SWEEP --folder
+```
+
+**Reuse the saved specification** in the same checkout. Later sweeps and PRs
+read `.qc-spec/current.json`. Choose the command you need and replace 42 with
+your app PR number. Supply the source options again for new links or exports.
+
+```bash
+qc-check run all
+qc-check run pr 42
+```
+
 ## Pilot steps
 
 1. **Update from main and refresh the app runtime.** Run these commands in
@@ -59,7 +98,7 @@ Full walkthrough: **[docs/SETUP.md](docs/SETUP.md)**
    `qc-check install --agent claude` or `qc-check install --agent codex`.
    Resolve any missing prerequisites shown by doctor. Use a test environment.
 
-2. **Try one app PR with a known QA defect.** Replace 42 with the app PR
+2. **Try one app PR with a known QA defect.** You can also [start with a full-app sweep](#full-app-sweep-with-a-brd-and-figma). Replace 42 with the app PR
    number and the paths with actual documents. A quoted Figma link also works
    if the agent has access. Omit either option when the source is already available.
 
@@ -94,7 +133,7 @@ Full walkthrough: **[docs/SETUP.md](docs/SETUP.md)**
 
 ## One app specification across PRs and sweeps
 
-Start with either command. When a specification is missing the agent creates
+Start with a [full-app sweep](#full-app-sweep-with-a-brd-and-figma) or a PR. When a specification is missing the agent creates
 one from accessible sources. A PR starts with the affected features and a
 sweep fills in uncovered journeys. Pass a BRD and a Figma link or export once
 if you have them. No new project settings are required.
