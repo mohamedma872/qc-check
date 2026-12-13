@@ -13,6 +13,10 @@ The work is done by an AI agent. The CLI configures it, feeds it the workflow,
 drives the device scripts, and keeps the run resumable. Claude Code, Codex and
 anything else are interchangeable backends.
 
+**Testing the draft?** The installer below defaults to `main`. For the
+specification and concurrency changes in PR #7, follow the
+[pilot steps](#pilot-steps) before using the standard installer.
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/mohamedma872/qc-check/main/install.sh | sh
 
@@ -39,6 +43,60 @@ leaves your `qc.config.json`, `qc/` and `qc-reports/` alone.
 Full walkthrough: **[docs/SETUP.md](docs/SETUP.md)**
 
 ---
+
+## Pilot steps
+
+1. **Try PR #7 in a separate checkout.** Start in a clean test checkout of
+   your mobile app. This example uses Git and Node 18+ on macOS or Linux.
+   Keep the same terminal open. The temporary CLI leaves your global install
+   alone. Setup refreshes the app's local `qc/` files and configuration.
+
+   ```bash
+   cd /path/to/your/app
+   QC_PILOT_DIR="$(mktemp -d)"
+   git clone --depth 1 --branch codex/runtime-concurrency-checks https://github.com/mohamedma872/qc-check.git "$QC_PILOT_DIR"
+   node "$QC_PILOT_DIR/bin/qc-check.js" setup
+   node "$QC_PILOT_DIR/bin/qc-check.js" doctor
+   ```
+
+   Keep existing settings if prompted. Resolve any missing device, Appium,
+   agent or test account prerequisites reported by doctor. Use a test environment.
+
+2. **Try one app PR with a known QA defect.** Replace 42 with the app PR
+   number and the paths with actual documents. A quoted Figma link also works
+   if the agent has access. Omit either option when the source is already available.
+
+   ```bash
+   node "$QC_PILOT_DIR/bin/qc-check.js" run pr 42 --brd docs/BRD.pdf --figma docs/design.pdf
+   ```
+
+3. **Review the plan before device testing.** Check that each expected result
+   cites an independent source. The PR supplies scope and risks only. Look
+   for the previously missed scenario, affected devices and overlapping actions.
+   For a pilot, decline publication and PR approval when asked.
+
+4. **Check the evidence.** Use the ticket key printed by the CLI in place of
+   `ABC-123`, or `PR-<number>` if there is no linked ticket. Check the spec revision,
+   device coverage, concurrency attempts and screenshots. The known defect
+   should fail on the buggy build and pass after the fix. Missing independent
+   requirements should block acceptance even if the UI looks correct.
+
+   ```bash
+   node "$QC_PILOT_DIR/bin/qc-check.js" report ABC-123 --json
+   node "$QC_PILOT_DIR/bin/qc-check.js" report ABC-123 --folder
+   ```
+
+5. **Verify reuse.** In the same app checkout, run a second PR or a sweep
+   without supplying the documents again. Confirm unchanged requirement IDs
+   and citations are retained. A newly covered feature can add a revision.
+
+   ```bash
+   node "$QC_PILOT_DIR/bin/qc-check.js" run all
+   node "$QC_PILOT_DIR/bin/qc-check.js" report FULL-SWEEP --json
+   ```
+
+After merge, update the standard CLI and run `qc-check setup` in the app
+checkout to refresh its runtime. Updating the CLI alone leaves `qc/` unchanged.
 
 ## One app specification across PRs and sweeps
 
