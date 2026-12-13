@@ -31,8 +31,8 @@ The state command snapshots the rows when test-plan passes.
 
 ## 1. `dod` - Definition of Done
 
-Derive from the ticket's acceptance criteria plus the code read in the `ticket`
-phase. One row per independently verifiable outcome, each mapped to what proves
+Use only independently sourced acceptance criteria. Code identifies coverage
+and test mechanics, never the expected business outcome. One row per independently verifiable outcome, each mapped to what proves
 it (test case(s), unit tests, or server-side readback). Always include:
 
 - an **end-to-end persistence** item for every write the feature performs (the

@@ -497,7 +497,7 @@ Usage
 Targets
   ABC-123            QC one ticket
   pr <n>             QC pull request <n> (GitHub or Bitbucket Cloud): the ticket key in its
-                     title or branch, else the PR itself as the ticket; its branch is tested
+                     title or branch, else a PR tracking ID; its branch is tested
   all | full | sweep QC every screen, no ticket
   fix <RUN-ID>       fix what a previous run found
   (none)             derive the ticket id from the current branch name

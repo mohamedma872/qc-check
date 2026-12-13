@@ -96,7 +96,7 @@ function targetSection(target) {
   ].join('\n');
 }
 
-// A run started from a pull request: the PR is the ticket (or points at one)
+// A run started from a pull request: the PR may point to an independent ticket
 // and its source branch, not the current checkout, is what gets tested.
 function prTargetSection(target) {
   const pr = target.pr || {};
@@ -122,11 +122,11 @@ function prTargetSection(target) {
   } else {
     out.push(
       `- Phase 1: there is no tracker ticket. \`node ${RUNTIME_DIR}/pr.js get ${n} --save\` writes the`,
-      '  PR as <run>/ticket.md: treat it as the ticket. Where the description states no',
-      '  acceptance criteria, derive them from the diff and say so in the plan.',
+      '  scope information to <run>/pr.md. The pseudo-ID is for tracking only.',
     );
   }
   out.push(
+    'Use the PR for scope and risks only. Never derive acceptance criteria from the PR or its implementation. Without independent requirements, mark acceptance BLOCKED.',
     '- After fetching the PR refs and saving the PR, run node qc/concurrency.js plan. Follow the runtime concurrency section in the workflow before approving the plan and during device testing. Run node qc/concurrency.js check before reporting.',
     `- Build: \`node ${RUNTIME_DIR}/build.js prepare --branch ${pr.sourceBranch}\`, then`,
     `  \`node ${RUNTIME_DIR}/build.js run --platform android\` (and/or ios). It builds in its own`,
@@ -474,7 +474,7 @@ Usage
 
 Targets
   ABC-123            QC one ticket
-  pr <n>             QC pull request <n>: its ticket key, else the PR itself as the ticket
+  pr <n>             QC pull request <n>: its ticket key, else a PR tracking ID
   all | full | sweep QC every screen, no ticket
   fix <RUN-ID>       fix what a previous run found
 

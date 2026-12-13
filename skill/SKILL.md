@@ -31,8 +31,7 @@ Everything below still governs progress, resume, and gates.
 ## Shared requirements for PRs and full sweeps
 
 Before the test plan on every PR and full sweep, run `node qc/spec.js status`
-and follow `references/spec.md`. Create a missing spec even if no BRD is
-available. Reuse the reviewed requirements on subsequent runs. This workflow
+and follow `references/spec.md`. Create a missing spec using independent sources. Record gaps as unknown. Reuse the reviewed requirements on subsequent runs. This workflow
 also permits writing the run's spec-draft.json and requirements.json.
 
 ## Core principle: be ADAPTIVE, not prescriptive
@@ -323,13 +322,15 @@ element missing a `testID` as a finding.
 - Ticket id: `node qc/pr.js id <n>`. It prints a tracker key found in the PR
   title or source branch, else the pseudo-id `PR-<n>`. Use that id for every
   state and evidence file name.
-- If it is a tracker key, fetch that ticket as usual, then
-  `node qc/pr.js get <n> --save`. With a tracker `ticket.md` already in the run
-  folder, the PR is saved as `pr.md` beside it. Read both.
-- If it is `PR-<n>`, `node qc/pr.js get <n> --save` writes the PR as
-  `<run>/ticket.md`, and that is the ticket. Where the description gives no
-  acceptance criteria, derive them from
-  `git diff origin/<target>...origin/<source>` and say so in the plan.
+- Fetch the actual tracker ticket separately when linked. Always save PR
+  context with `node qc/pr.js get <n> --save` to `pr.md`. A PR number is only
+  a tracking ID. Ignore legacy ticket.md files generated from a pull request.
+- Use the PR to identify affected journeys, selectors and regression risks only.
+  Never derive acceptance criteria from the PR, including its title, description,
+  comments, diff, implementation, tests or claimed acceptance checklist.
+  Use the independent spec, BRD, relevant Figma frame, actual product ticket
+  or API contract. If missing, record an unknown requirement and BLOCKED
+  acceptance. Continue independent technical checks.
 
 **Build the branch under test in its own worktree**, whether the run started
 from a PR or a ticket whose branch is not checked out:

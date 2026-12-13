@@ -54,9 +54,10 @@ qc-check run pr 43
 ```
 
 The agent reads the actual documents using its available tools. A private
-Figma link requires existing access. Without it, use a local export. With only
-tests or code, QC records inferred expectations. Unknown and conflicting
-requirements in scope block PASS. The normal plan review includes the mapping.
+Figma link requires existing access. Without it, use a local export. The PR identifies affected features and test risks only.
+Acceptance criteria come from independently sourced BRDs, Figma frames,
+product tickets or contracts. QC records missing expectations as unknown.
+Unknown, inferred or conflicting requirements in scope block PASS. The normal plan review includes the mapping.
 
 The app repository's `.qc-spec/current.json` contains stable requirement IDs,
 preconditions, expected results, source versions and citations. Revision files
@@ -121,8 +122,8 @@ device and reports what it saw, which catches a different class of problem:
 - **A ticket:** `qc-check run ABC-123`, or no argument to take the ticket id
   from the branch name (`tracker.ticketPattern`).
 - **A pull request:** `qc-check run pr 42` on GitHub or Bitbucket Cloud. The
-  ticket key comes from the PR title or branch, else the PR itself is the
-  ticket. Its branch is built in its own git worktree, so your checkout is never
+  ticket key comes from the PR title or branch. Without one, QC uses a
+  PR tracking ID and looks for independent product requirements. Its branch is built in its own git worktree, so your checkout is never
   switched or stashed.
 - **A full-app sweep:** `qc-check run all` walks every screen in every locale
   against a screen contract: it renders, the key elements are there, no error

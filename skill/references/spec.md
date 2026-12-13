@@ -18,9 +18,15 @@ approval. Do not ask for configuration or require a separate setup command.
    roles, error paths, persistence, layout, locales and accessibility where
    specified. Use the BRD for business rules and Figma for visual expectations.
    Cite the section or page and exact frame or node. Capture the source version
-   or observed date. With only code or tests, create inferred requirements
-   immediately. Do not invent business rules. Missing evidence for a critical
-   rule is unknown. Contradictions are conflict. Report inaccessible sources.
+   or observed date. The PR, its description, commits, code, tests and any
+   files changed by it provide scope and risk leads only. Never use them to
+   write acceptance criteria, even when labelled AC. Read the independently
+   published ticket or document itself. Reuse the trusted base specification.
+   If independent evidence is absent, preserve existing confirmed rules and
+   add an unknown gap with expected set to null. Cite the affected area using
+   a scope source (kind "scope", ref "Missing product source", version "unknown")
+   and a feature location. Never guess an expected result. Conflicting rules
+   are conflict. Report unavailable sources and keep acceptance BLOCKED.
 4. On UPDATE compare changed local files. For remote links compare version
    metadata when available or use a newly supplied export. Report unverified
    freshness explicitly when unavailable. Preserve the last known rule when
@@ -48,9 +54,9 @@ approval. Do not ask for configuration or require a separate setup command.
 ```
 
 Use actual data only. Source kinds are brd, figma, contract, ticket, test,
-code and qa. The optional file is a project-relative local document. For
+code, scope and qa. The optional file is a project-relative local document. For
 a PR worktree cite the commit and file path in version and location instead.
-Use confirmed, inferred, unknown, conflict or retired. Confirm only from an
+Use confirmed, unknown, conflict or retired. Legacy inferred rows block acceptance. Confirm only from an
 authoritative source. Include a readable requirements table in plan.md with
 ID, expected behavior, source, confidence, changes and mapped cases.
 

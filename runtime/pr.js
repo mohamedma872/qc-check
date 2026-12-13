@@ -10,7 +10,7 @@
 //              BITBUCKET_EMAIL, BITBUCKET_API_TOKEN). Values are never printed.
 //
 // Usage:
-//   node qc/pr.js get <n> [--json] [--save]     the PR as a ticket (--save: <run>/ticket.md)
+//   node qc/pr.js get <n> [--json] [--save]     PR scope and metadata (--save: <run>/pr.md)
 //   node qc/pr.js id <n> [--json]               the ticket id to use for this PR
 //   node qc/pr.js comment <n> --file <path> [--dry-run]
 //   node qc/pr.js comment <n> --update <commentId> --file <path> [--dry-run]
@@ -32,7 +32,7 @@ const HELP = [
   'pr.js - pull request intake and review comments (GitHub via gh, Bitbucket Cloud via REST).',
   '',
   'Usage:',
-  '  pr.js get <n> [--json] [--save]        the PR as a ticket; --save writes <run>/ticket.md',
+  '  pr.js get <n> [--json] [--save]        PR scope and metadata; --save writes <run>/pr.md',
   '                                         (<run>/pr.md when a tracker ticket.md is already there)',
   '  pr.js id <n> [--json]                  the ticket id for this PR: a key from the title or',
   '                                         branch (tracker.ticketPattern), else PR-<n>',
@@ -239,13 +239,7 @@ async function cmdGet(args) {
     const run = require('./runs.js').currentRun();
     if (!run || !run.dir) {fail('ERROR: --save needs an active run (node qc/runs.js current)');}
     require('./concurrency').bind(run, pr);
-    let file = path.join(run.dir, 'ticket.md');
-    // A tracker ticket fetched for the same run stays the ticket; the PR is
-    // then extra context beside it.
-    if (fs.existsSync(file) && !fs.readFileSync(file, 'utf8').includes('Type: Pull request')) {
-      file = path.join(run.dir, 'pr.md');
-      console.error('WARN: ticket.md already holds the tracker ticket; the PR is saved beside it as pr.md');
-    }
+    const file = path.join(run.dir, 'pr.md');
     fs.writeFileSync(file, text);
     const scan = spawnSync(process.execPath, [path.join(__dirname,'concurrency.js'), 'plan'], {
       encoding:'utf8', env:{...process.env, QC_RUN_DIR:run.dir},

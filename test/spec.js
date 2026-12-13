@@ -50,5 +50,20 @@ try {
   spec.pin(root,{dir,ticket:pr.ticket},pr);
   assert.equal(spec.check(dir,pr).status,'BLOCKED');
   assert.throws(()=>spec.publish(root,{...draft,parent:issue.revision,sources:[{...draft.sources[0],kind:'test'}]}),/cannot confirm/);
+  for (const ref of ['PR-42','https://github.com/example/app/pull/42','https://bitbucket.org/example/app/pull-requests/42','pr.md']) {
+    assert.throws(()=>spec.publish(root,{...draft,parent:issue.revision,sources:[{id:'B',kind:'ticket',ref,version:'1'}]}),/cannot confirm/);
+  }
+  const gap = spec.publish(root,{parent:issue.revision,sources:[{id:'B',kind:'scope',ref:'Missing product source',version:'unknown'}],
+    requirements:[{...row,status:'unknown',expected:null}]});
+  fs.writeFileSync(path.join(dir,'requirements.json'),JSON.stringify({revision:gap.revision,coverage:{R1:['case-1']}}));
+  spec.pin(root,{dir,ticket:pr.ticket},pr);
+  assert.equal(spec.check(dir,pr).status,'BLOCKED');
+  for (const [kind,ref,status] of [['code','feature.dart','inferred'],['ticket','PR-42','confirmed'],['ticket','ABC-42','confirmed']]) {
+    const body = {parent:null,sources:[{id:'B',kind,ref,version:'1'}],requirements:[{...row,status}]};
+    const revision = require('node:crypto').createHash('sha256').update(JSON.stringify(body)).digest('hex');
+    fs.writeFileSync(path.join(dir,'spec.json'),JSON.stringify({...body,revision}));
+    pr.spec.revision=revision;
+    assert.equal(spec.check(dir,pr).status,ref==='ABC-42'?'PASS':'BLOCKED');
+  }
   console.log('Spec creation, reuse across PR and sweep, evidence, drift and history passed');
 } finally { fs.rmSync(root,{recursive:true,force:true}); }

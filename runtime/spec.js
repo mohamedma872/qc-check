@@ -34,6 +34,17 @@ function inspect(root) {
   return {status:changed.length?'UPDATE':'REUSE',revision:spec.revision,changed,unavailable,
     remote:spec.sources.filter(s=>!s.file).map(s=>s.id)};
 }
+// Only independently sourced product material can establish expected behavior.
+// Reject known PR identities even if a draft labels them as a tracker ticket.
+function independent(source, location) {
+  if (!['brd','figma','ticket','contract'].includes(source?.kind)) return false;
+  const pr = /(?:^|\b)(?:pr|pull[ -]?request|merge[ -]?request)[ #:-]*\d+\b|\/(?:pulls?|pull-requests|merge_requests)\/\d+|(?:^|[ /\\])pr\.md\b|Type: Pull request/i;
+  return ![source.ref,source.file,location].some(v=>pr.test(v || ''));
+}
+function supported(row,sources) {
+  return Array.isArray(row.refs) && row.refs.length > 0 &&
+    row.refs.every(c=>independent(sources.get(c.source),c.location));
+}
 function publish(root,draft) {
   const dir = folder(root);
   fs.mkdirSync(dir,{recursive:true});
@@ -47,17 +58,19 @@ function publish(root,draft) {
     if (!Array.isArray(draft.sources) || !draft.sources.length || !Array.isArray(draft.requirements) || !draft.requirements.length)
       throw Error('Sources and requirements are required');
     const sources = draft.sources.map(s=>{
-      if (!key(s.id) || refs.has(s.id) || !['brd','figma','ticket','test','code','contract','qa'].includes(s.kind) ||
+      if (!key(s.id) || refs.has(s.id) || !['brd','figma','ticket','test','code','contract','qa','scope'].includes(s.kind) ||
           !nonempty(s.ref) || !nonempty(s.version)) throw Error('Invalid source, duplicate ID or missing revision');
-      refs.set(s.id,s.kind);
+      refs.set(s.id,s);
       return {id:s.id,kind:s.kind,ref:s.ref,version:s.version,...(s.file?{file:s.file,digest:sourceHash(root,s)}:{})};
     });
     const requirements = draft.requirements.map(r=>{
-      if (!key(r.id) || ids.has(r.id) || ![r.feature,r.when,r.expected].every(nonempty) ||
+      if (!key(r.id) || ids.has(r.id) || ![r.feature,r.when].every(nonempty) || (r.status==='unknown' ? r.expected!==null : !nonempty(r.expected)) ||
           !['confirmed','inferred','conflict','unknown','retired'].includes(r.status) ||
           !Array.isArray(r.refs) || !r.refs.length || !r.refs.every(x=>refs.has(x.source) && nonempty(x.location)))
         throw Error('Invalid requirement or citation: '+r.id);
-      if (r.status==='confirmed' && !r.refs.some(x=>['brd','figma','ticket','contract'].includes(refs.get(x.source))))
+      if (r.status==='inferred' && !old?.requirements.some(prev=>prev.id===r.id && prev.status==='inferred' && prev.expected===r.expected))
+        throw Error('Use unknown with a null expectation for missing acceptance criteria');
+      if (['confirmed','retired'].includes(r.status) && !supported(r,refs))
         throw Error('Implementation alone cannot confirm '+r.id);
       ids.add(r.id);
       return {id:r.id,feature:r.feature,when:r.when,expected:r.expected,status:r.status,refs:r.refs.map(({source,location})=>({source,location}))};
@@ -97,11 +110,12 @@ function check(dir,state) {
     if (!revision || revision !== state.spec.revision || hash(JSON.stringify(body))!==revision) throw Error('Missing or changed spec');
     const entries = Object.entries(state.spec.coverage);
     if (!entries.length) throw Error('No mapped requirements');
+    const sources = new Map(body.sources.map(s=>[s.id,s]));
     const blocked = [], inferred = [], failed = [];
     for (const [id,steps] of entries) {
       const r = body.requirements.find(x=>x.id===id);
       if (r?.status==='inferred') inferred.push(id);
-      if (!r || ['conflict','unknown','retired'].includes(r.status)) blocked.push(id);
+      if (r?.status !== 'confirmed' || !supported(r,sources) || !nonempty(r.expected)) blocked.push(id);
       if (state.ticket==='FULL-SWEEP') for (const step of steps) {
         const result = state.phases?.phone?.steps?.[step];
         if (result?.status==='fail') failed.push(id);
