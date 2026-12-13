@@ -13,6 +13,10 @@ The work is done by an AI agent. The CLI configures it, feeds it the workflow,
 drives the device scripts, and keeps the run resumable. Claude Code, Codex and
 anything else are interchangeable backends.
 
+**Testing the draft?** The installer below defaults to `main`. For the
+specification and concurrency changes in PR #7, follow the
+[pilot steps](#pilot-steps) before using the standard installer.
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/mohamedma872/qc-check/main/install.sh | sh
 
@@ -40,6 +44,119 @@ Full walkthrough: **[docs/SETUP.md](docs/SETUP.md)**
 
 ---
 
+## Pilot steps
+
+1. **Try PR #7 in a separate checkout.** Start in a clean test checkout of
+   your mobile app. This example uses Git and Node 18+ on macOS or Linux.
+   Keep the same terminal open. The temporary CLI leaves your global install
+   alone. Setup refreshes the app's local `qc/` files and configuration.
+
+   ```bash
+   cd /path/to/your/app
+   QC_PILOT_DIR="$(mktemp -d)"
+   git clone --depth 1 --branch codex/runtime-concurrency-checks https://github.com/mohamedma872/qc-check.git "$QC_PILOT_DIR"
+   node "$QC_PILOT_DIR/bin/qc-check.js" setup
+   node "$QC_PILOT_DIR/bin/qc-check.js" doctor
+   ```
+
+   Keep existing settings if prompted. Resolve any missing device, Appium,
+   agent or test account prerequisites reported by doctor. Use a test environment.
+
+2. **Try one app PR with a known QA defect.** Replace 42 with the app PR
+   number and the paths with actual documents. A quoted Figma link also works
+   if the agent has access. Omit either option when the source is already available.
+
+   ```bash
+   node "$QC_PILOT_DIR/bin/qc-check.js" run pr 42 --brd docs/BRD.pdf --figma docs/design.pdf
+   ```
+
+3. **Review the plan before device testing.** Check that each expected result
+   cites an independent source. The PR supplies scope and risks only. Look
+   for the previously missed scenario, affected devices and overlapping actions.
+   For a pilot, decline publication and PR approval when asked.
+
+4. **Check the evidence.** Use the ticket key printed by the CLI in place of
+   `ABC-123`, or `PR-<number>` if there is no linked ticket. Check the spec revision,
+   device coverage, concurrency attempts and screenshots. The known defect
+   should fail on the buggy build and pass after the fix. Missing independent
+   requirements should block acceptance even if the UI looks correct.
+
+   ```bash
+   node "$QC_PILOT_DIR/bin/qc-check.js" report ABC-123 --json
+   node "$QC_PILOT_DIR/bin/qc-check.js" report ABC-123 --folder
+   ```
+
+5. **Verify reuse.** In the same app checkout, run a second PR or a sweep
+   without supplying the documents again. Confirm unchanged requirement IDs
+   and citations are retained. A newly covered feature can add a revision.
+
+   ```bash
+   node "$QC_PILOT_DIR/bin/qc-check.js" run all
+   node "$QC_PILOT_DIR/bin/qc-check.js" report FULL-SWEEP --json
+   ```
+
+After merge, update the standard CLI and run `qc-check setup` in the app
+checkout to refresh its runtime. Updating the CLI alone leaves `qc/` unchanged.
+
+## One app specification across PRs and sweeps
+
+Start with either command. When a specification is missing the agent creates
+one from accessible sources. A PR starts with the affected features and a
+sweep fills in uncovered journeys. Pass a BRD and a Figma link or export once
+if you have them. No new project settings are required.
+
+```bash
+qc-check run pr 42 --brd docs/BRD.pdf --figma docs/design.pdf
+qc-check run all
+qc-check run pr 43
+```
+
+The agent reads the actual documents using its available tools. A private
+Figma link requires existing access. Without it, use a local export. The PR identifies affected features and test risks only.
+Acceptance criteria come from independently sourced BRDs, Figma frames,
+product tickets or contracts. QC records missing expectations as unknown.
+Unknown, inferred or conflicting requirements in scope block PASS. The normal plan review includes the mapping.
+
+The app repository's `.qc-spec/current.json` contains stable requirement IDs,
+preconditions, expected results, source versions and citations. Revision files
+sit beside it. These files are local to the checkout. For shared CI or another
+checkout, persist the directory in your private project or a private CI cache.
+Review its contents before sharing. QC does not upload your sources.
+
+Local document changes are detected by SHA256. Remote versions depend on what
+the agent can access. Supply updated links or exports with the same options.
+Each run snapshots its revision so future edits cannot rewrite previous results.
+See the [spec workflow](skill/references/spec.md) for the data format.
+
+## PR coverage and build checks
+
+PR runs retain the approved test numbers and device columns. The summary
+checks each applicable case for a passing device step and a non-empty evidence
+file. It also checks required phases, the PR commit and the installed build
+flavor for each OS. Native iOS changes need an iOS case. Missing proof results
+in BLOCKED. See the coverage field in `qc-check report <ticket> --json`.
+
+These checks rely on the existing Android install verification and iOS simulator
+container lookup. They cannot attest to the contents of a binary, verify a
+physical iPhone install or judge whether a screenshot proves the expected result.
+Use the updated runtime and workflow together. No new settings are required.
+
+## Runtime concurrency checks
+
+`qc-check run pr 42` automatically generates concurrency candidates from the PR
+diff. No new configuration or flags are required. Existing installations need
+the updated runtime and workflow. The agent checks the candidates against the
+ticket and real app, adds missed flows and records exclusions. The runtime
+requires three evidenced passes per applicable case. See the
+[device workflow](skill/SKILL.md#runtime-concurrency-for-every-pr).
+
+The scanner uses heuristics. The agent verifies the actual overlap and outcome.
+A missing simulator, unavailable sandbox, uncertain business rule or inability
+to force the required response order leaves the case BLOCKED. A failed trial
+keeps the run failed. Prior failed scenarios in local run history are surfaced
+for related changes. No external defect tracker synchronization is required.
+Reports include `concurrency.json` alongside the existing summary and evidence.
+
 ## Why this exists
 
 Most AI test tooling writes scripts. This drives the actual build on an actual
@@ -63,8 +180,8 @@ device and reports what it saw, which catches a different class of problem:
 - **A ticket:** `qc-check run ABC-123`, or no argument to take the ticket id
   from the branch name (`tracker.ticketPattern`).
 - **A pull request:** `qc-check run pr 42` on GitHub or Bitbucket Cloud. The
-  ticket key comes from the PR title or branch, else the PR itself is the
-  ticket. Its branch is built in its own git worktree, so your checkout is never
+  ticket key comes from the PR title or branch. Without one, QC uses a
+  PR tracking ID and looks for independent product requirements. Its branch is built in its own git worktree, so your checkout is never
   switched or stashed.
 - **A full-app sweep:** `qc-check run all` walks every screen in every locale
   against a screen contract: it renders, the key elements are there, no error

@@ -329,7 +329,13 @@ async function cmdRun(args) {
     current.installed = iosInstalled(ctx, fl.iosBundleId).ok;
   }
 
-  const decision = shouldSkip(stamp, current, { force: args.includes('--force') });
+  const run = require('./runs').currentRun();
+  const target = run && readJson(path.join(run.dir,'pr-target.json'));
+  const proof = target && sha === target.commit && path.join(run.dir,'install-'+platform+'.json');
+  const previous = proof && readJson(proof);
+  const needsInstall = proof && (!previous || previous.sha !== sha || previous.flavor !== flavor ||
+    (platform === 'android' && previous.device !== serial) || platform === 'ios');
+  const decision = shouldSkip(stamp, current, { force: args.includes('--force') || needsInstall });
   if (decision.skip) {
     console.log(`OK: build skipped: ${decision.why} (${platform}, ${flavor}, ${wt.branch}). --force rebuilds.`);
     return;
@@ -338,6 +344,7 @@ async function cmdRun(args) {
   console.error(`  in   ${wt.dir}`);
   console.error(`  run  ${command}`);
 
+  if (proof) fs.rmSync(proof,{force:true});
   if (stamp) {fs.rmSync(stampPath, { force: true });}
   const env = { ...process.env };
   if (serial) {env.ANDROID_SERIAL = serial;} // a bare `adb install` then targets the right device
@@ -355,6 +362,7 @@ async function cmdRun(args) {
         for (const p of v.problems) {console.error(`ERROR: ${p}`);}
         fail(`ERROR: install NOT verified on ${serial}: do not test this device until it is fixed`, 5);
       }
+      record.device = serial;
       record.lastUpdateTime = v.after.lastUpdateTime;
       record.versionCode = v.after.versionCode;
       console.error(`OK: ${fl.androidPackage} updated on ${serial}: lastUpdateTime ${v.before.lastUpdateTime || '(not installed)'} -> ${v.after.lastUpdateTime}`);
@@ -365,9 +373,14 @@ async function cmdRun(args) {
     } else {
       const v = iosInstalled(ctx, fl.iosBundleId);
       if (!v.ok) {fail(`ERROR: install NOT verified: xcrun simctl get_app_container ${v.target} ${fl.iosBundleId} failed: ${v.err}`, 5);}
-      console.error(`OK: ${fl.iosBundleId} installed on ${v.target}: ${v.out}`);
+      if (ctx.cfg.devices.ios.realDevice) console.error('WARN: physical iOS install unverified');
+      else {
+        record.device = v.target;
+        console.error(`OK: ${fl.iosBundleId} installed on ${v.target}: ${v.out}`);
+      }
     }
   }
+  if (proof && record.device) writeJson(proof, {sha,platform,flavor,device:record.device,runId:run.id,builtAt:record.builtAt});
   writeJson(stampPath, record);
   console.log(`OK: ${platform} build of ${wt.branch} at ${short(sha)} done`);
 }

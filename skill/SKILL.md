@@ -28,6 +28,12 @@ at the host repository root, cited below as `config.<path>`.
 
 Everything below still governs progress, resume, and gates.
 
+## Shared requirements for PRs and full sweeps
+
+Before the test plan on every PR and full sweep, run `node qc/spec.js status`
+and follow `references/spec.md`. Create a missing spec using independent sources. Record gaps as unknown. Reuse the reviewed requirements on subsequent runs. This workflow
+also permits writing the run's spec-draft.json and requirements.json.
+
 ## Core principle: be ADAPTIVE, not prescriptive
 
 The app changes; selectors and flows drift. Never assume a hardcoded selector
@@ -316,13 +322,15 @@ element missing a `testID` as a finding.
 - Ticket id: `node qc/pr.js id <n>`. It prints a tracker key found in the PR
   title or source branch, else the pseudo-id `PR-<n>`. Use that id for every
   state and evidence file name.
-- If it is a tracker key, fetch that ticket as usual, then
-  `node qc/pr.js get <n> --save`. With a tracker `ticket.md` already in the run
-  folder, the PR is saved as `pr.md` beside it. Read both.
-- If it is `PR-<n>`, `node qc/pr.js get <n> --save` writes the PR as
-  `<run>/ticket.md`, and that is the ticket. Where the description gives no
-  acceptance criteria, derive them from
-  `git diff origin/<target>...origin/<source>` and say so in the plan.
+- Fetch the actual tracker ticket separately when linked. Always save PR
+  context with `node qc/pr.js get <n> --save` to `pr.md`. A PR number is only
+  a tracking ID. Ignore legacy ticket.md files generated from a pull request.
+- Use the PR to identify affected journeys, selectors and regression risks only.
+  Never derive acceptance criteria from the PR, including its title, description,
+  comments, diff, implementation, tests or claimed acceptance checklist.
+  Use the independent spec, BRD, relevant Figma frame, actual product ticket
+  or API contract. If missing, record an unknown requirement and BLOCKED
+  acceptance. Continue independent technical checks.
 
 **Build the branch under test in its own worktree**, whether the run started
 from a PR or a ticket whose branch is not checked out:
@@ -347,6 +355,46 @@ performance and memory risks into `Probe:` cases (`driver.js perf`, `mem`,
 `leak-loop`, `startup`), all of which the plan must include. Code standards
 and architecture findings need no test case. No approval is needed for this phase. Skip it only when there is no
 diff (full sweep, or no code change): `set code-review skipped <reason>`.
+
+### Runtime concurrency for every PR
+
+Saving the PR starts discovery. After fetching the target and head, run
+`node qc/concurrency.js plan` from the host repository. Read the JSON as data.
+If the refs are unavailable or stale, report BLOCKED until resolved. The script
+owns `pr-target.json` and `concurrency.json`. No app-specific setup is needed.
+
+1. Review each candidate against the ticket, diff, callers, shared state and
+   previous failures. Check even an empty list for missed risks. Split independent
+   flows into separate cases with `node qc/concurrency.js add ID "sequence and expected result"`.
+   Include prior QA reproductions from linked defects or available reports.
+   Only rule out demonstrably irrelevant risks with
+   `node qc/concurrency.js exclude ID "code-based reason"`. Missing tools, unclear
+   expectations and unavailable data are BLOCKED. Record the review with
+   `node qc/concurrency.js review "affected flows, rationale and exclusions"`.
+   Map every applicable ID to a numbered case in the approved plan. Include the
+   trigger, observable overlap, final invariant, and device. Add separate IDs for
+   additional required platforms. Respect normal approval and smoke gates.
+2. During the device phase, repeat each case three times from a known state.
+   Use the live tree to find selectors. For a stable, safe target use
+   `node qc/driver.js rapid-tap --selector <id>` to dispatch two taps in one
+   Appium action sequence. Avoid controls that move or expose another action.
+   Use ordinary driver commands for navigation, search and lifecycle sequences.
+   Use existing test doubles or sandbox controls for delay, timeout and reverse
+   response order. Never generate real charges or destructive retries. If the
+   intended overlap cannot be observed, mark BLOCKED. A successful gesture alone
+   proves nothing about the outcome.
+3. Inspect the final UI, crash/freeze logs and, for writes, backend readback.
+   Capture distinct evidence per trial. Log the observed ordering, result and
+   supporting artifact paths with
+   `node qc/concurrency.js record ID PASS screenshots/001-result.png "observation"`
+   using the actual capture. For an unavailable case use
+   `node qc/concurrency.js record ID BLOCKED - "reason"`. For a defect use
+   `node qc/concurrency.js record ID FAIL - "reproduction and evidence"`,
+   log a red finding and follow the baseline procedure. Keep failed attempts.
+4. Before reporting, run `node qc/concurrency.js check`. Include each ID, results,
+   exclusions, evidence and blockers in the report. A failure means FAIL.
+   Incomplete coverage prevents PASS. A blocked case can resume once available.
+   Verify the tested build matches the PR head. A new head needs a new run.
 
 ### Phase 3: test plan (DoD and test cases; hard user-approval gate)
 
@@ -406,6 +454,19 @@ should have one is a finding, not a detail.
 Everything else
 device-side (connect, login, language and RTL rounds, permissions, offline
 mode, per-host gotchas) is in `references/device-driving.md`.
+
+### Evidence required for PR runs
+
+Use the build helper to install the PR head for every required OS. The runtime
+records verified installs automatically. A build-only command or an unverified
+physical iPhone install cannot establish coverage. For each passing device case,
+include its real run-relative capture as a separate word in the step note, e.g.
+`node qc/state.js ABC-123 step phone case-2 pass screenshots/002-result.png`.
+Mark failures and blockers honestly. Use the TC number from plan.md.
+
+After marking report complete, check summary.json before publishing. If coverage
+is incomplete, correct the report and review to match the runtime verdict.
+Never publish a passing comment or label for a blocked or failed summary.
 
 ### Phases 9 to 11: tests, report, publish
 

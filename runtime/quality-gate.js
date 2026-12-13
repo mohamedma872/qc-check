@@ -16,12 +16,21 @@ function evaluate(summary, root) {
   for (const key of ['ticket','environment','runId','startedAt']) {
     if (typeof summary[key] !== 'string' || !summary[key].trim()) errors.push('missing ' + key);
   }
+  const isPR = root && (summary.coverage || summary.concurrency || /^PR-\d+$/.test(summary.ticket) || fs.existsSync(path.join(root,'pr-target.json')));
+  if (isPR) errors.push(...require('./pr-coverage').validate(root,readState(root),summary).errors);
+  if (root && (summary.concurrency || /^PR-\d+$/.test(summary.ticket) || fs.existsSync(path.join(root,'pr-target.json')))) {
+    const coverage = require('./concurrency').check(root);
+    if (coverage.status !== 'PASS') errors.push('concurrency: ' + coverage.reason);
+  }
   const state = root && readState(root);
+  if (root && (isPR || summary.ticket === 'FULL-SWEEP' || summary.spec) &&
+      require('./spec').check(root,state).status !== 'PASS') errors.push('spec coverage incomplete');
   if (!summary.phases || typeof summary.phases !== 'object' || !Object.keys(summary.phases).length) errors.push('missing phases');
   else for (const [phase, status] of Object.entries(summary.phases)) {
     const s = String(status).toLowerCase();
     if (['passed','pass','completed','done'].includes(s)) continue;
     if (s !== 'skipped') errors.push('unfinished phase: ' + phase);
+    else if (isPR && phase === 'smoke' && state?.approvedCoverage?.backend === false && state.phases?.smoke?.note?.trim()) continue;
     else if (!OPTIONAL_PHASES.includes(phase)) errors.push('skipped required phase: ' + phase);
     else {
       const entry = state && state.phases && state.phases[phase];
@@ -41,7 +50,9 @@ function evaluate(summary, root) {
   else {
     let m;
     try { m = JSON.parse(fs.readFileSync(manifestFile,'utf8')); } catch (_) { errors.push('invalid evidence manifest'); }
-    if (m) {
+    if (!m || typeof m !== 'object') errors.push('invalid evidence manifest');
+    else {
+      if (isPR && m.commitSha !== state?.approvedCoverage?.commit) errors.push('manifest commit mismatch');
       for (const key of ['commitSha','deviceId','osVersion','agentVersion','capturedAt']) {
         if (typeof m[key] !== 'string' || !m[key].trim()) errors.push('missing manifest ' + key);
       }

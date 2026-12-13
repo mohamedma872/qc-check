@@ -200,8 +200,8 @@ check('renderTicket: Bitbucket fixture in the tracker.js markdown shape', () => 
   assert(lines[2] === 'Source: https://example.com/your-org/your-app/pull-requests/42 (fetched 2026-10-26T10:00Z)', lines[2]);
   assert(md.includes('Type: Pull request · Status: OPEN · Author: Pat Example · Host: bitbucket'), 'summary line');
   assert(md.includes('Branch under test: feature/abc-123-deeplinks -> main · Head commit: 0123456789ab'), 'branch line');
-  assert(md.includes('## Description\n\nAdds a handler for product links.'), 'description');
-  assert(md.includes('- AC1: a product link opens the product page'), 'acceptance criterion kept');
+  assert(md.includes('## Description (unverified PR context only)\n\nAdds a handler for product links.'), 'description');
+  assert(md.includes('- AC1: a product link opens the product page'), 'original PR claim retained as context');
   assert(md.includes('## Pull request') && md.includes('- Number: #42'), 'PR section');
 });
 
@@ -210,7 +210,7 @@ check('renderTicket: GitHub fixture and an empty description', () => {
   const md = host.renderTicket(pr, 'ABC-456');
   assert(md.startsWith('# ABC-456 - ABC-456: tidy the cart badge\n'), md.split('\n')[0]);
   assert(md.includes('Author: Octo Example') && md.includes('fix/cart-badge -> main'), 'facts');
-  assert(md.includes('## Description\n\n(empty)'), 'empty description marker');
+  assert(md.includes('## Description (unverified PR context only)\n\n(empty)'), 'empty description marker');
 });
 
 // --- comments -----------------------------------------------------------------------

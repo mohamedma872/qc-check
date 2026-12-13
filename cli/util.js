@@ -45,7 +45,8 @@ function parseArgs(argv) {
       break;
     }
     if (a.startsWith('--')) {
-      const [key, inline] = a.slice(2).split('=');
+      const [key, ...parts] = a.slice(2).split('=');
+      const inline = parts.length ? parts.join('=') : undefined;
       if (inline !== undefined) {
         out[key] = inline;
         continue;

@@ -23,6 +23,13 @@ by `node qc/runs.js current` relative to `qc-reports/FULL-SWEEP/sprint/`
 | `unit-tests` | `set unit-tests skipped sweep mode` (no new logic under test) |
 | `report` / `publish` | Sweep report (matrix below). With no ticket, save `report.md` in the run folder and ask the user whether they want it posted anywhere. If `config.tracker.kind` is `"none"`, skip `publish` and leave the report on disk |
 
+## Reusable requirements
+
+Follow `spec.md` before planning. Reconcile the live inventory against the saved
+requirements. A required screen missing from navigation is a coverage gap.
+Include one numbered scenario per requirement and locale alongside the generic
+checks. Record each mapped step with its own evidence as specified in spec.md.
+
 ## Screen inventory (derive fresh in the `ticket` phase)
 
 Source of truth: `config.codeMap.navigationGlob`. Grep each navigator for its

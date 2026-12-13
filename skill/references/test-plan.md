@@ -15,10 +15,24 @@ against `config.tracker.ticketPattern`).
 Sub-steps (record each with `node qc/state.js ABC-123 step test-plan <name> <status>`):
 `dod` -> `test-cases` -> `write-md` -> `approval`.
 
+## PR coverage
+
+For each PR use the table below with literal TC numbers, a Phone column and
+additional Tablet or iOS columns where required. Escape pipes inside cells.
+Use n/a only for cases genuinely inapplicable to a device. When concurrency.json
+has iosChanged=true include an iOS case for the changed native behavior. Check
+shared changes for platform differences and include affected platforms.
+
+Compare intended behavior with the ticket, design and API contract. Document
+which source establishes each expected result. A diff can suggest scenarios,
+but cannot settle an ambiguous business rule. Keep affected cases BLOCKED until
+the intended outcome is known. Preserve approved TC numbers and device scope.
+The state command snapshots the rows when test-plan passes.
+
 ## 1. `dod` - Definition of Done
 
-Derive from the ticket's acceptance criteria plus the code read in the `ticket`
-phase. One row per independently verifiable outcome, each mapped to what proves
+Use only independently sourced acceptance criteria. Code identifies coverage
+and test mechanics, never the expected business outcome. One row per independently verifiable outcome, each mapped to what proves
 it (test case(s), unit tests, or server-side readback). Always include:
 
 - an **end-to-end persistence** item for every write the feature performs (the
