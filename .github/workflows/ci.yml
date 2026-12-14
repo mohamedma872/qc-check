@@ -5,17 +5,28 @@ on:
   pull_request:
 permissions:
   contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['20', '22']
+    name: test (node ${{ matrix.node }})
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
-          node-version: '20'
+          node-version: ${{ matrix.node }}
+      # Fastest check first, so a docs-only change that adds a non-placeholder
+      # link fails here with a clear name instead of inside the smoke tests.
+      - name: Private reference guard
+        run: npm run check:leaks
       - name: CLI and runtime tests
         run: npm test
       - name: Evidence gate regression tests
         run: node test/quality-gate.js
-      - name: Private reference guard
-        run: npm run check:leaks

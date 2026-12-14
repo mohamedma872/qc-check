@@ -1,0 +1,167 @@
+# UAT acceptance mode: ACCEPT, REJECT or NEEDS HUMAN per ticket
+
+Triggered by `qc-check run uat ABC-101,ABC-102,...`: a product owner or the
+delivery team shares a comma-separated list of tickets, and each one needs a
+UAT verdict backed by evidence. In this mode the phase list of the main skill
+does not apply. Its rules on evidence, findings, resume and never inventing
+results still do.
+
+`qc/` is the installed runtime inside the host repo. The run folder is the
+**batch folder**, named after the batch key (`UAT-ABC-101` for one ticket,
+`UAT-ABC-101-plus2-<hash>` for several). `qc/uat.js` owns its `progress.json`,
+rebuilds `dashboard.html` on every change and writes the report. Every command
+takes `--help`.
+
+## The one rule
+
+**No evidence, no issue.** A check that passes or fails, and every issue, names
+evidence files inside the batch folder: screenshots, recordings, UI trees, API
+captures, analytics logs or funnel results. `uat.js` refuses anything else, and
+an issue whose files are gone is left out of the report. If you cannot capture
+proof, the check is `blocked` with a note, and the ticket ends NEEDS HUMAN.
+
+## 0. Before the batch: prerequisites
+
+```
+node qc/uat.js prereqs
+```
+
+lists what must be provided, grouped as Jira and tickets, builds and
+environments, accounts and payments, test data, funnels and analytics, and
+devices and people. Each item says who provides it and whether it is set once
+per app, per release or per ticket. The answers live in `qc.uat.json` at the
+repository root (start from `qc.uat.example.json`): names and pointers only,
+never passwords, card numbers or tokens.
+
+`qc-check run uat` refuses to start while a **required** item is missing, and
+the dashboard's first screen shows the same checklist. An item marked "when"
+is needed only when a ticket touches that area (checkout, services, pricing,
+Adjust): if a ticket needs it and it is missing, that check is `blocked`.
+
+## 1. Fetch each ticket
+
+```
+node qc/tracker.js get ABC-101 --with-parent --with-comments --out <batch>/tickets/ABC-101.md
+```
+
+(or the configured tracker tool). Read-only. A UAT sub-task is often empty:
+its acceptance criteria are on the parent story, in a criteria field, in a
+comment, or in a linked BRD or design. Note the QA sub-task's status.
+
+```
+node qc/uat.js start ABC-101 --title "<summary>" --app <app>
+node qc/uat.js qa ABC-101 "<QA sub-task status>"
+node qc/uat.js criterion ABC-101 AC1 --text "<criterion>" --source parent
+```
+
+Sources are `story`, `parent`, `field`, `comment`, `brd` or `figma`. Never
+derive a criterion from the code or the implementation. A ticket with no
+criteria ends NEEDS HUMAN, and you add a `need` asking the product owner for
+them. A QA sub-task that is not done also ends NEEDS HUMAN.
+
+## 2. Check each criterion on the device
+
+Drive the app as the main skill's device phases describe (`driver.js`,
+`record.sh`, `api.js`), with evidence numbered into the batch folder. Then:
+
+```
+node qc/uat.js now ABC-101 --text "AC1: badge on marketplace items" --screenshot <file>
+node qc/uat.js check ABC-101 C1 pass --criterion AC1 --title "badge visible" --evidence screenshots/003-cart.png
+```
+
+Keep `now` current: it is what the UAT team sees as "Now running".
+
+## 3. Funnels and analytics
+
+The funnels in `qc.funnels.json` (see `qc.funnels.example.json`) list, per
+critical journey, the events in order, their parameters, events that must
+never fire and events that must not fire twice.
+
+1. Capture events. Best: a debug-only **QC event tap** in the app that prints
+   one line per event to the device log, whatever SDK receives it:
+
+   ```dart
+   // Debug and UAT builds only.
+   void qcEvent(String name, Map<String, Object?> params, String sdk) {
+     if (kReleaseMode) return;
+     debugPrint('QC_EVENT ${jsonEncode({'name': name, 'params': params, 'sdk': sdk})}');
+   }
+   ```
+
+   Without it, `node qc/funnel.js prepare` turns on Firebase and Adjust verbose
+   logging (Android), which `funnel.js` also reads. An in-app analytics viewer
+   is a third choice: screenshot it as evidence.
+2. Around each journey:
+
+   ```
+   node qc/funnel.js mark --name checkout
+   ... drive the journey ...
+   node qc/funnel.js collect --name checkout
+   node qc/funnel.js verify --funnel checkout --log <batch>/events/001-checkout.log --ticket ABC-101 --save
+   ```
+
+3. Record it: `uat.js check ABC-101 F1 pass|fail --kind funnel --title "checkout funnel" --evidence events/001-checkout.log,events/funnel-ABC-101-checkout.json`.
+
+A failed funnel is an issue in the `funnel` category with the log and the
+result file as evidence. Event delivery to the analytics backend is not
+something the device can prove: when that matters, add a `need` for the
+analytics owner to confirm in the debug view.
+
+## 4. Critical journeys, race conditions, compatibility
+
+- **Critical journeys** (`criticalJourneys` in `qc.uat.json`) are run for
+  every ticket that touches them, start to finish, with the funnel checked:
+  `--kind journey`. A broken journey is a `journey` issue, usually critical.
+- **Race conditions**: double taps on pay and add-to-cart, back during a
+  request, app to background during payment, slow or dropped network, two
+  devices on one account. Three attempts each; one failure is enough:
+  `--kind race`, issues in `race-condition`.
+- **Backward and forward compatibility** when a ticket changes an API, stored
+  data, a deep link or a push payload: the current store build against the UAT
+  backend, and an upgrade from the store build to the UAT build with data in
+  place (cart, login, settings): `--kind compat`, issues in `compatibility`.
+
+## 5. Issues and people
+
+```
+node qc/uat.js issue ABC-101 --title "<what is wrong>" --category funnel --severity major \
+  --expected "<expected>" --actual "<actual>" --check F1 --evidence events/funnel-ABC-101-checkout.json
+node qc/uat.js need ABC-102 --note "Sandbox 3DS card needed for the payment criterion"
+node qc/uat.js need --resolve 1 --note "<what the person said>"
+```
+
+Categories: functional, funnel, journey, race-condition, compatibility, ui,
+performance, crash, backend, data, accessibility. Severity: critical, major,
+minor.
+
+## 6. Verdicts
+
+`node qc/uat.js finish ABC-101` computes the verdict from disk:
+
+| Verdict | When |
+|---------|------|
+| REJECT | A check failed, or an issue is critical or major |
+| NEEDS HUMAN | No criteria, a criterion with no check, a blocked check, missing evidence, a QA sub-task not done, or an open `need` |
+| ACCEPT | Every criterion passed with evidence and nothing above applies. Minor issues stay in the report as notes |
+
+Never edit `progress.json` by hand: the quality gate recomputes every verdict.
+
+## 7. Report and dashboard
+
+`node qc/uat.js report` writes `report.md` (with the `## Overall:` line: PASS
+when every ticket is accepted, FAIL when any is rejected, else BLOCKED),
+`report.json` and one Jira comment draft per ticket in `jira/<KEY>.md`.
+`node qc/uat.js serve` shows the live dashboard on `127.0.0.1`.
+
+## 8. Jira write-back, only after approval
+
+Nothing is written to Jira during the run. Show the report and the drafts,
+and only after a person approves a ticket's result:
+
+```
+node qc/uat.js publish ABC-101 --yes
+```
+
+It posts the draft as a comment (gated by `tracker.publish`), and moves an
+accepted ticket to `acceptStatus` only when `writeBack` in `qc.uat.json` is
+`comment-and-transition`. A headless run never publishes.

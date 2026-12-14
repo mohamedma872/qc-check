@@ -37,6 +37,7 @@ const ALLOWED_HOSTS = [
   'developer.apple.com',
   'your-org.atlassian.net', // the documented placeholder, not a real tenant
   'mcp.atlassian.com', // Atlassian's public MCP endpoint, not a tenant
+  'www.figma.com', // public design links in examples are placeholders, like github.com
 ];
 
 // Package / bundle identifiers a public example may contain. com.apple. covers

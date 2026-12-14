@@ -37,9 +37,23 @@ const REFERENCES = [
   ['PR and sweep requirements', 'spec.md'],
   ['full sweep mode', 'full-sweep.md'],
   ['fix loop mode', 'fix-loop.md'],
+  ['UAT acceptance mode', 'uat.md'],
 ];
 
 // ------------------------------------------------------------------ target
+
+// A UAT batch is named after its first ticket, plus a short hash of the whole
+// sorted list, so the same tickets always resume the same batch folder.
+function uatBatchKey(tickets) {
+  if (tickets.length === 1) return `UAT-${tickets[0]}`;
+  const hash = require('crypto').createHash('sha1').update([...tickets].sort().join(',')).digest('hex').slice(0, 6);
+  return `UAT-${tickets[0]}-plus${tickets.length - 1}-${hash}`;
+}
+
+function uatTickets(list) {
+  const out = list.join(',').split(/[\s,;]+/).map(s => s.trim().toUpperCase()).filter(Boolean);
+  return [...new Set(out)];
+}
 
 // Turn positionals into the one thing the workflow needs to be told.
 function resolveTarget(positionals) {
@@ -53,6 +67,11 @@ function resolveTarget(positionals) {
     // The ticket id needs the PR itself; resolvePrTarget() (cli/pr-target.js) fills it in.
     const n = String(list[1] || '').replace(/^#/, '');
     return { mode: 'pr', pr: n, id: null, label: `PR #${n}` };
+  }
+  if (first === 'uat') {
+    const tickets = uatTickets(list.slice(1));
+    if (!tickets.length) return { mode: 'uat', tickets, id: null, label: 'UAT (no tickets)' };
+    return { mode: 'uat', tickets, id: uatBatchKey(tickets), label: `UAT ${tickets.join(', ')}` };
   }
   if (first === 'all' || first === 'full' || first === 'sweep') {
     return { mode: 'sweep', id: 'FULL-SWEEP', label: 'full-app sweep' };
@@ -87,12 +106,37 @@ function targetSection(target) {
     ].join('\n');
   }
   if (target.mode === 'pr') return prTargetSection(target);
+  if (target.mode === 'uat') return uatTargetSection(target);
   return [
     `## Your target: ${target.id}`,
     '',
     `QC ticket ${target.id}. Use it for every state, plan, evidence and report`,
     `file name, starting with \`node ${RUNTIME_DIR}/state.js ${target.id} get\``,
     'to pick up a run that may already be part-done.',
+  ].join('\n');
+}
+
+function uatTargetSection(target) {
+  const list = target.tickets.join(',');
+  return [
+    `## Your target: UAT acceptance for ${target.tickets.length} ticket(s)`,
+    '',
+    `The argument is \`uat ${list}\`. Read the \`uat.md\` reference FIRST: in UAT mode it`,
+    'replaces the QC phase list. The run folder is the batch folder, its key is',
+    `${target.id}, and \`node ${RUNTIME_DIR}/uat.js\` keeps its progress, the dashboard and the report.`,
+    '',
+    `- Tickets: ${target.tickets.join(', ')}. Give each one ACCEPT, REJECT or NEEDS HUMAN.`,
+    `- Start: \`node ${RUNTIME_DIR}/uat.js init ${list}\` (already done by qc-check run), then`,
+    `  \`node ${RUNTIME_DIR}/uat.js prereqs\`. Stop and say what is missing if it is not ready.`,
+    `- Per ticket: \`node ${RUNTIME_DIR}/tracker.js get <KEY> --with-parent --with-comments --out <batch>/tickets/<KEY>.md\``,
+    '  (or the tracker tool), then record criteria, checks, issues and the verdict with uat.js.',
+    '- Acceptance criteria come from the ticket, its parent story, a criteria field, a comment, a',
+    '  BRD or a design, never from the code. A ticket with none ends NEEDS HUMAN.',
+    '- Check the funnels and critical journeys the ticket touches, race conditions, and backward',
+    '  and forward compatibility when it changes an API, stored data or a deep link.',
+    '- No evidence, no issue: every check that passes or fails and every issue names files in the batch folder.',
+    '- Never write to Jira (comment, attach, label or transition) until a person approves it.',
+    `  Finish with \`node ${RUNTIME_DIR}/uat.js report\`; its \`## Overall:\` line is the run verdict.`,
   ].join('\n');
 }
 
@@ -350,7 +394,7 @@ function layoutSection(host, cfg) {
   out.push(`Run every \`node ${RUNTIME_DIR}/...\` command from there.`);
   out.push('');
   out.push('Runtime scripts (each takes --help):');
-  for (const f of ['driver.js', 'dump-tree.js', 'api.js', 'config.js', 'state.js', 'cost.js', 'runs.js', 'pr.js', 'build.js', 'review-scan.js', 'concurrency.js', 'spec.js']) {
+  for (const f of ['driver.js', 'dump-tree.js', 'api.js', 'config.js', 'state.js', 'cost.js', 'runs.js', 'pr.js', 'build.js', 'review-scan.js', 'concurrency.js', 'spec.js', 'tracker.js', 'uat.js', 'funnel.js', 'uat-prereqs.js']) {
     out.push(`  ${path.join(host, RUNTIME_DIR, f)}`);
   }
   out.push(`  ${path.join(host, RUNTIME_DIR, 'record.sh')}`);
@@ -449,6 +493,10 @@ async function run(args) {
     fail('"fix" needs a run id, for example `qc-check prompt fix ABC-123`.');
     return;
   }
+  if (target.mode === 'uat' && !target.id) {
+    fail('"uat" needs the tickets, comma separated, for example `qc-check prompt uat ABC-101,ABC-102`.');
+    return;
+  }
 
   const headless = args.headless === true || args.headless === 'true' || Boolean(cfg.agent && cfg.agent.headless);
   const env = resolveEnv(cfg, args.env);
@@ -477,6 +525,7 @@ Targets
   pr <n>             QC pull request <n>: its ticket key, else a PR tracking ID
   all | full | sweep QC every screen, no ticket
   fix <RUN-ID>       fix what a previous run found
+  uat <A,B,...>      UAT acceptance for comma-separated tickets
 
 Options
   --dir <path>    use this repository instead of the current one
@@ -497,4 +546,4 @@ Examples
   qc-check prompt all --out /tmp/qc-sweep.txt`);
 }
 
-module.exports = { run, help, buildPrompt, resolveTarget };
+module.exports = { run, help, buildPrompt, resolveTarget, uatBatchKey };

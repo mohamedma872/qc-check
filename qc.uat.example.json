@@ -1,0 +1,37 @@
+{
+  "_comment": "What a UAT batch needs before it starts. Copy to qc.uat.json. Pointers and names only: never put passwords, card numbers or tokens here. `node qc/uat.js prereqs` shows what is still missing.",
+  "writeBack": "comment",
+  "acceptStatus": "UAT Accepted",
+  "builds": {
+    "android": "2.14.0 build 210 from the UAT build channel",
+    "ios": "TestFlight 2.14.0 (210)",
+    "previousStore": { "android": "Play Store 2.13.2", "ios": "App Store 2.13.2" }
+  },
+  "backend": "https://api.staging.example.com",
+  "featureFlags": "Remote config export for the release, see the release page",
+  "accounts": { "customer": "uat-customer", "newCustomer": "uat-new-customer", "business": "uat-business" },
+  "otp": "Test numbers with a fixed OTP, kept in the QA vault entry 'UAT OTP'",
+  "payments": {
+    "sandboxCards": "Gateway sandbox cards: success, 3DS success, 3DS failure, declined (QA vault entry 'UAT cards')",
+    "cancelOrders": "Ops cancels UAT orders daily; tag orders with the batch id"
+  },
+  "testData": {
+    "products": { "inStock": "sku-1001", "outOfStock": "sku-1002", "discounted": "sku-1003", "bundle": "sku-1004", "marketplace": "sku-1005", "sponsored": "sku-1006" },
+    "addresses": { "pickupStore": "Downtown store", "deliveryCity": "Example City", "notServedCity": "Far City" },
+    "services": { "withService": "sku-1001 with installation" },
+    "coupons": ["UAT10"]
+  },
+  "analytics": {
+    "capture": "qc-tap",
+    "eventDictionary": "https://example.com/analytics/event-dictionary",
+    "funnelsFile": "qc.funnels.json",
+    "adjustTokensFile": "",
+    "debugAccess": "Analytics owner checks the debug view on request"
+  },
+  "criticalJourneys": [
+    { "id": "checkout", "name": "Product to purchase", "funnel": "checkout", "steps": ["open a product", "add to cart", "check out", "pay", "see the order"] },
+    { "id": "sign-up", "name": "New customer sign up", "funnel": "sign-up", "steps": ["open the app logged out", "sign up with a phone number", "verify the OTP"] },
+    { "id": "search", "name": "Search to product", "funnel": "search", "steps": ["search a product name", "open a result"] }
+  ],
+  "contact": "Delivery lead on the release channel"
+}

@@ -8,7 +8,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 const {
   RUNTIME_DIR,
@@ -88,6 +88,24 @@ function preflight(host, cfg, env, target) {
 
   if (['pr','sweep'].includes(target?.mode) && !fs.existsSync(path.join(runtime,'spec.js'))) {
     bad(problems,'spec runtime missing','update the installed runtime with qc-check setup');
+  }
+  // A UAT batch needs its scripts, and every required prerequisite in qc.uat.json.
+  if (target && target.mode === 'uat') {
+    const missing = ['uat.js', 'uat-dashboard.js', 'uat-prereqs.js', 'funnel.js', 'tracker.js'].filter((f) => !fs.existsSync(path.join(runtime, f)));
+    if (missing.length) bad(problems, `the runtime predates UAT runs (no ${missing.join(', ')})`, 'run `qc-check setup` to update it');
+    else {
+      let pre = null;
+      try {
+        pre = require(path.join(runtime, 'uat-prereqs.js')).evaluate({ root: host, cfg, tickets: target.tickets, envName: env });
+      } catch (err) {
+        bad(problems, `UAT prerequisites could not be read: ${err.message}`, 'check qc.uat.json');
+      }
+      if (pre && pre.ready) ok('UAT prerequisites', `${pre.items.filter((i) => i.status === 'provided').length} of ${pre.items.length} provided`);
+      else if (pre) {
+        for (const i of pre.items.filter((x) => x.status === 'missing')) info(`  MISSING  ${i.label} (${i.owner}): ${i.detail}`);
+        bad(problems, `${pre.missing.length} UAT prerequisite(s) missing`, 'fill them in qc.uat.json (see qc.uat.example.json), then check with `node qc/uat.js prereqs`');
+      }
+    }
   }
   // A PR run tells the agent to use these two; an older install lacks them.
   if (target && target.mode === 'pr') {
@@ -345,6 +363,17 @@ async function run(args) {
       target.sources[name] = args[name];
     }
   }
+  if (target.mode === 'uat') {
+    if (!target.tickets.length) {
+      fail('"uat" needs the tickets, comma separated, for example `qc-check run uat ABC-101,ABC-102`.');
+      return;
+    }
+    const wrong = target.tickets.filter((t) => !validTicket(cfg, t));
+    if (wrong.length) {
+      fail(`${wrong.join(', ')} ${wrong.length === 1 ? 'does' : 'do'} not match tracker.ticketPattern in ${CONFIG_FILE}.`);
+      return;
+    }
+  }
   if (target.mode === 'ticket' && !validTicket(cfg, target.id)) {
     fail(
       `"${target.id}" does not match tracker.ticketPattern ` +
@@ -419,7 +448,7 @@ async function run(args) {
       `the agent binary "${spec.cmd}" is not on PATH.\n` +
         `  Install it, or set agent.kind to "none" in ${CONFIG_FILE} and use\n` +
         '  `qc-check prompt ' +
-        (target.mode === 'sweep' ? 'all' : target.id) +
+        (target.mode === 'sweep' ? 'all' : target.mode === 'uat' ? `uat ${target.tickets.join(',')}` : target.id) +
         '` to drive any agent by hand.',
     );
     return;
@@ -449,6 +478,18 @@ async function run(args) {
     }
     info('  requirements  ' + specState.status + ' ' + (specState.revision || 'first specification'));
   }
+  if (target.mode === 'uat') {
+    // The batch's progress file and first dashboard, before the agent starts.
+    const init = spawnSync(process.execPath, [path.join(host, RUNTIME_DIR, 'uat.js'), 'init', target.tickets.join(','), '--dir', theRun.dir], {
+      cwd: host, encoding: 'utf8', env: { ...process.env, QC_ENV: env, QC_RUN_DIR: theRun.dir },
+    });
+    if (init.status !== 0) {
+      fail(`the UAT batch could not start: ${String(init.stderr || init.stdout).trim()}`);
+      return;
+    }
+    info(`  dashboard ${path.join(theRun.dir, 'dashboard.html')}`);
+    info(`            live: node ${RUNTIME_DIR}/uat.js serve --dir ${theRun.dir}`);
+  }
   prompt = buildPrompt({ host, cfg, target, headless, env, runDir: theRun.dir });
   const childEnv = { ...process.env, QC_ENV: env, QC_RUN_DIR: theRun.dir };
   if (headless) childEnv.QC_EVAL = '1';
@@ -476,14 +517,14 @@ async function run(args) {
 
   if (result.timedOut) {
     info('');
-    const arg = target.mode === 'fix' ? `fix ${target.id}` : target.mode === 'sweep' ? 'all' : target.mode === 'pr' ? `pr ${target.pr.number}` : target.id;
+    const arg = target.mode === 'fix' ? `fix ${target.id}` : target.mode === 'sweep' ? 'all' : target.mode === 'pr' ? `pr ${target.pr.number}` : target.mode === 'uat' ? `uat ${target.tickets.join(',')}` : target.id;
     info(`qc-check: timed out. Resume with \`qc-check run ${arg} --env ${env}\`: the run continues from disk.`);
     process.exitCode = result.code || 124;
     return;
   }
 
   process.exitCode = result.code;
-  if (headless && ['pr','sweep'].includes(target.mode) && !result.code && runs.writeSummary(theRun).verdict !== 'PASS') {
+  if (headless && ['pr','sweep','uat'].includes(target.mode) && !result.code && runs.writeSummary(theRun).verdict !== 'PASS') {
     process.exitCode = 1;
   }
 }
@@ -500,6 +541,8 @@ Targets
                      title or branch, else a PR tracking ID; its branch is tested
   all | full | sweep QC every screen, no ticket
   fix <RUN-ID>       fix what a previous run found
+  uat <A,B,...>      UAT acceptance: ACCEPT, REJECT or NEEDS HUMAN per ticket, with a live
+                     dashboard; held until the prerequisites in qc.uat.json are in
   (none)             derive the ticket id from the current branch name
 
 Options
@@ -527,6 +570,7 @@ Examples
   qc-check run all --brd docs/BRD.pdf --figma <design-link-or-export>
   qc-check run all --headless
   qc-check run fix ABC-123 --agent codex
+  qc-check run uat ABC-101,ABC-102,ABC-103
   qc-check run ABC-123 --dry-run`);
 }
 
