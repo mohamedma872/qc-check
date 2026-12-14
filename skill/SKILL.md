@@ -25,6 +25,10 @@ at the host repository root, cited below as `config.<path>`.
 - `fix [RUN-ID]`: **fix loop**, take a prior run's findings and loop triage,
   root-cause, fix, re-verify on device, push, PR until the app-side findings
   are closed. Read `references/fix-loop.md` FIRST.
+- `uat ABC-101,ABC-102,...`: **UAT acceptance mode**, an ACCEPT, REJECT or
+  NEEDS HUMAN verdict per ticket, with evidence, funnels, critical journeys,
+  race conditions and compatibility checks and a live dashboard. Read
+  `references/uat.md` FIRST: it replaces the phase list below.
 
 Everything below still governs progress, resume, and gates.
 

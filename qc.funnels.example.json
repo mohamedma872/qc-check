@@ -1,0 +1,40 @@
+{
+  "_comment": "Funnels a UAT batch checks. Copy to qc.funnels.json and replace the events with your app's event dictionary. Values: a literal, \"*\" (present), {\"absent\": true}, {\"oneOf\": [...]}, {\"pattern\": \"regex\"}.",
+  "funnels": [
+    {
+      "id": "checkout",
+      "name": "Product to purchase",
+      "steps": [
+        { "event": "view_item", "params": { "item_id": "*", "currency": "*" } },
+        { "event": "add_to_cart", "params": { "item_id": "*", "value": "*" } },
+        { "event": "view_cart" },
+        { "event": "begin_checkout", "params": { "value": "*" } },
+        { "event": "add_shipping_info", "optional": true },
+        { "event": "add_payment_info", "params": { "payment_type": "*" } },
+        { "event": "purchase", "params": { "transaction_id": "*", "value": "*", "currency": "*" }, "once": true }
+      ],
+      "noDuplicates": ["screen_view", "purchase"]
+    },
+    {
+      "id": "sign-up",
+      "name": "Sign up with a phone number",
+      "steps": [
+        { "event": "sign_up_start" },
+        { "event": "otp_sent" },
+        { "event": "otp_verified" },
+        { "event": "sign_up", "params": { "method": { "oneOf": ["phone", "email"] } }, "once": true }
+      ]
+    },
+    {
+      "id": "search",
+      "name": "Search to product",
+      "steps": [
+        { "event": "search", "params": { "search_term": "*" } },
+        { "event": "view_search_results" },
+        { "event": "select_item", "params": { "item_id": "*" } },
+        { "event": "view_item" }
+      ],
+      "forbid": [{ "event": "search", "params": { "search_term": { "absent": true } } }]
+    }
+  ]
+}

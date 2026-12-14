@@ -12,6 +12,10 @@
 //   node qc/tracker.js comment ABC-123 --file <path> # post a file's text as a comment
 //   node qc/tracker.js attach ABC-123 <file>...      # upload files as attachments
 //   node qc/tracker.js labels ABC-123 [--add a,b] [--remove c]
+//   node qc/tracker.js transition ABC-123 --to "<status>"  # UAT write-back, opt-in twice
+//
+// get also takes --with-parent (the parent story, where UAT sub-tasks keep
+// their acceptance criteria), --with-comments and --out <file>.
 //
 // Exit codes: 0 ok | 1 usage/config | 2 auth failed | 3 not found | 4 other HTTP error
 'use strict';
@@ -29,9 +33,12 @@ const HELP = [
   'Usage:',
   '  tracker.js check                          reach Jira, print the account name',
   '  tracker.js get <KEY> [--json] [--save]    the ticket as markdown (--save: <run>/ticket.md)',
+  '        [--with-parent] [--with-comments] [--out <file>]',
   '  tracker.js comment <KEY> --file <path>    post the file as a comment',
   '  tracker.js attach <KEY> <file>...         upload attachments',
   '  tracker.js labels <KEY> [--add a,b] [--remove c]',
+  '  tracker.js transition <KEY> --to <status>  move the ticket (needs tracker.publish and',
+  '                                            writeBack "comment-and-transition" in qc.uat.json)',
   '',
   'Auth: the env vars named by tracker.rest.baseUrlEnv / emailEnv / tokenEnv',
   '(defaults JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN). Values are never printed.',
@@ -203,41 +210,74 @@ function adf(value) {
 
 // --- commands ----------------------------------------------------------------
 
+async function fetchIssue(key, fields) {
+  return call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?fields=${fields.join(',')}`);
+}
+
+async function fetchComments(key) {
+  const res = await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}/comment?maxResults=50&orderBy=created`);
+  return ((res && res.comments) || []).map(c => ({
+    author: (c.author && c.author.displayName) || '?',
+    created: String(c.created || '').slice(0, 16),
+    text: adf(c.body),
+  }));
+}
+
 async function getIssue() {
   const key = issueKey(1);
   const acField = rest.acceptanceField || '';
   const fields = ['summary', 'status', 'issuetype', 'assignee', 'reporter', 'priority', 'labels',
     'description', 'issuelinks', 'subtasks', 'parent', 'attachment', 'fixVersions'];
   if (acField) { fields.push(acField); }
-  const issue = await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?fields=${fields.join(',')}`);
+  const issue = await fetchIssue(key, fields);
   const f = issue.fields || {};
-  if (args.includes('--json')) {
-    console.log(JSON.stringify({ key: issue.key, fields: f }, null, 2));
-    return;
+  // A UAT sub-task is often empty: its acceptance criteria live on the story.
+  let parent = null;
+  if (args.includes('--with-parent') && f.parent && f.parent.key) {
+    const p = await fetchIssue(f.parent.key, ['summary', 'status', 'description', 'subtasks', ...(acField ? [acField] : [])]);
+    parent = { key: p.key, fields: p.fields || {} };
   }
-  const who = p => (p && p.displayName) || 'unassigned';
-  const lines = [
-    `# ${issue.key} - ${f.summary || ''}`,
-    '',
-    `Source: ${BASE}/browse/${issue.key} (fetched ${new Date().toISOString().slice(0, 16)}Z)`,
-    `Type: ${f.issuetype ? f.issuetype.name : '?'} · Status: ${f.status ? f.status.name : '?'} · Priority: ${f.priority ? f.priority.name : '-'} · Assignee: ${who(f.assignee)} · Reporter: ${who(f.reporter)}`,
-  ];
-  if (f.parent) { lines.push(`Parent: ${f.parent.key} - ${(f.parent.fields && f.parent.fields.summary) || ''}`); }
-  if ((f.labels || []).length) { lines.push(`Labels: ${f.labels.join(', ')}`); }
-  if ((f.fixVersions || []).length) { lines.push(`Fix versions: ${f.fixVersions.map(v => v.name).join(', ')}`); }
-  lines.push('', '## Description', '', adf(f.description) || '(empty)');
-  if (acField) { lines.push('', '## Acceptance criteria (field)', '', adf(f[acField]) || '(empty)'); }
-  const links = (f.issuelinks || []).map(l => {
-    const other = l.outwardIssue || l.inwardIssue;
-    const verb = l.outwardIssue ? l.type.outward : l.type.inward;
-    return other ? `- ${verb} ${other.key} [${other.fields.status.name}] ${other.fields.summary}` : null;
-  }).filter(Boolean);
-  if (links.length) { lines.push('', '## Linked issues', '', ...links); }
-  const subs = (f.subtasks || []).map(s => `- ${s.key} [${s.fields.status.name}] ${s.fields.summary}`);
-  if (subs.length) { lines.push('', '## Sub-tasks', '', ...subs); }
-  const files = (f.attachment || []).map(a => `- ${a.filename} (${a.mimeType}, ${a.size} bytes)`);
-  if (files.length) { lines.push('', '## Attachments (not downloaded)', '', ...files); }
-  const text = `${lines.join('\n')}\n`;
+  const comments = args.includes('--with-comments') ? await fetchComments(key) : null;
+  let text;
+  if (args.includes('--json')) {
+    text = `${JSON.stringify({ key: issue.key, fields: f, ...(parent ? { parent } : {}), ...(comments ? { comments } : {}) }, null, 2)}\n`;
+  } else {
+    const who = p => (p && p.displayName) || 'unassigned';
+    const lines = [
+      `# ${issue.key} - ${f.summary || ''}`,
+      '',
+      `Source: ${BASE}/browse/${issue.key} (fetched ${new Date().toISOString().slice(0, 16)}Z)`,
+      `Type: ${f.issuetype ? f.issuetype.name : '?'} · Status: ${f.status ? f.status.name : '?'} · Priority: ${f.priority ? f.priority.name : '-'} · Assignee: ${who(f.assignee)} · Reporter: ${who(f.reporter)}`,
+    ];
+    if (f.parent) { lines.push(`Parent: ${f.parent.key} - ${(f.parent.fields && f.parent.fields.summary) || ''}`); }
+    if ((f.labels || []).length) { lines.push(`Labels: ${f.labels.join(', ')}`); }
+    if ((f.fixVersions || []).length) { lines.push(`Fix versions: ${f.fixVersions.map(v => v.name).join(', ')}`); }
+    lines.push('', '## Description', '', adf(f.description) || '(empty)');
+    if (acField) { lines.push('', '## Acceptance criteria (field)', '', adf(f[acField]) || '(empty)'); }
+    const links = (f.issuelinks || []).map(l => {
+      const other = l.outwardIssue || l.inwardIssue;
+      const verb = l.outwardIssue ? l.type.outward : l.type.inward;
+      return other ? `- ${verb} ${other.key} [${other.fields.status.name}] ${other.fields.summary}` : null;
+    }).filter(Boolean);
+    if (links.length) { lines.push('', '## Linked issues', '', ...links); }
+    const subs = (f.subtasks || []).map(s => `- ${s.key} [${s.fields.status.name}] ${s.fields.summary}`);
+    if (subs.length) { lines.push('', '## Sub-tasks', '', ...subs); }
+    const files = (f.attachment || []).map(a => `- ${a.filename} (${a.mimeType}, ${a.size} bytes)`);
+    if (files.length) { lines.push('', '## Attachments (not downloaded)', '', ...files); }
+    if (parent) {
+      const pf = parent.fields;
+      lines.push('', `## Parent story ${parent.key} - ${pf.summary || ''}`, '', `Status: ${pf.status ? pf.status.name : '?'}`, '', adf(pf.description) || '(empty)');
+      if (acField) { lines.push('', '### Acceptance criteria (parent field)', '', adf(pf[acField]) || '(empty)'); }
+      const psubs = (pf.subtasks || []).map(s => `- ${s.key} [${s.fields.status.name}] ${s.fields.summary}`);
+      if (psubs.length) { lines.push('', '### Parent sub-tasks', '', ...psubs); }
+    }
+    if (comments) {
+      lines.push('', '## Comments', '');
+      if (!comments.length) { lines.push('(none)'); }
+      for (const c of comments) { lines.push(`- ${c.author}, ${c.created}: ${c.text.replace(/\n+/g, ' ')}`); }
+    }
+    text = `${lines.join('\n')}\n`;
+  }
   if (args.includes('--save')) {
     // eslint-disable-next-line global-require
     const run = require('./runs.js').currentRun();
@@ -245,6 +285,12 @@ async function getIssue() {
     const file = path.join(run.dir, 'ticket.md');
     fs.writeFileSync(file, text);
     console.error(`OK: ticket saved: ${file}`);
+  }
+  const out = flagValue('--out');
+  if (out) {
+    fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
+    fs.writeFileSync(out, text);
+    console.error(`OK: ticket saved: ${out}`);
   }
   process.stdout.write(text);
 }
@@ -286,17 +332,39 @@ async function labels() {
   console.log(`OK: labels on ${key}: ${ops.map(o => (o.add ? `+${o.add}` : `-${o.remove}`)).join(' ')}`);
 }
 
+async function transition() {
+  const key = issueKey(1);
+  const to = flagValue('--to');
+  if (!to) { fail('transition needs --to "<status name>"'); }
+  const res = await call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`);
+  const list = (res && res.transitions) || [];
+  const want = to.trim().toLowerCase();
+  const hit = list.find(t => (t.to && String(t.to.name).toLowerCase() === want) || String(t.name).toLowerCase() === want);
+  if (!hit) { fail(`no transition to "${to}" from the current status of ${key}; available: ${list.map(t => (t.to && t.to.name) || t.name).join(', ') || 'none'}`, 4); }
+  await call('POST', `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`, { body: { transition: { id: hit.id } } });
+  console.log(`OK: ${key} moved to ${(hit.to && hit.to.name) || hit.name}`);
+}
+
 async function check() {
   const me = await call('GET', '/rest/api/3/myself');
   console.log(`OK: Jira reachable at ${BASE} as ${me.displayName}`);
 }
 
-const COMMANDS = { get: getIssue, comment, attach, labels, check };
+const COMMANDS = { get: getIssue, comment, attach, labels, transition, check };
 const cmd = COMMANDS[args[0]];
 if (!cmd) { fail(`unknown command "${args[0]}"\n\n${HELP}`); }
 // Ticket writes are opt-in (tracker.publish); reads always work.
-if (['comment', 'attach', 'labels'].includes(args[0]) && tracker.publish !== true) {
+if (['comment', 'attach', 'labels', 'transition'].includes(args[0]) && tracker.publish !== true) {
   console.log(`SKIPPED: ${args[0]} on ${args[1] || 'the ticket'} - tracker.publish is false in qc.config.json, nothing was sent to Jira`);
   process.exit(0);
+}
+// Moving a ticket is a UAT decision: it also needs the opt-in in qc.uat.json.
+if (args[0] === 'transition') {
+  let writeBack = '';
+  try { writeBack = JSON.parse(fs.readFileSync(path.join(cfg.repoRoot || process.cwd(), 'qc.uat.json'), 'utf8')).writeBack || ''; } catch { writeBack = ''; }
+  if (writeBack !== 'comment-and-transition') {
+    console.log(`SKIPPED: transition on ${args[1] || 'the ticket'} - writeBack is not "comment-and-transition" in qc.uat.json, nothing was sent to Jira`);
+    process.exit(0);
+  }
 }
 cmd().catch(err => fail(`ERROR: ${redact(err && err.message ? err.message : String(err))}`));

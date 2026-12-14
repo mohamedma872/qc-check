@@ -190,6 +190,26 @@ keeps the run failed. Prior failed scenarios in local run history are surfaced
 for related changes. No external defect tracker synchronization is required.
 Reports include `concurrency.json` alongside the existing summary and evidence.
 
+## UAT acceptance
+
+Product owners or the delivery team share tickets; `qc-check run uat
+ABC-101,ABC-102` gives each one ACCEPT, REJECT or NEEDS HUMAN, with the
+evidence behind it. Acceptance criteria come from the ticket, its parent story,
+comments, a BRD or a design, never from the code. Beyond the criteria, the
+batch checks analytics funnels (`qc/funnel.js`, from a debug-only event tap or
+Firebase and Adjust verbose logs), the critical journeys the ticket touches,
+race conditions, and backward and forward compatibility for mobile.
+
+Before a batch, fill `qc.uat.json` from `qc.uat.example.json` and the funnels
+from `qc.funnels.example.json`; `node qc/uat.js prereqs` lists what is still
+missing and who provides it, and the run will not start without the required
+items. While it runs, `node qc/uat.js serve` shows the dashboard: run setup,
+counters, tickets with progress, what needs a person, what is running now, and
+issues grouped by category with their evidence. The rule is **no evidence, no
+issue**. The final `report.md` groups issues by category, and Jira comments
+are only drafted: `uat.js publish <KEY> --yes` posts one after a person
+approves it. See the [UAT workflow](skill/references/uat.md).
+
 ## Why this exists
 
 Most AI test tooling writes scripts. This drives the actual build on an actual
@@ -324,6 +344,7 @@ device and reports what it saw, which catches a different class of problem:
 | `qc-check run pr <n>` | QC a pull request (GitHub or Bitbucket Cloud) and the branch it merges |
 | `qc-check run all` | Sweep every screen in every locale |
 | `qc-check run fix <id>` | Loop over a previous run's findings: fix, re-verify, open PRs |
+| `qc-check run uat <A,B,...>` | UAT acceptance for comma-separated tickets: ACCEPT, REJECT or NEEDS HUMAN each, with a live dashboard |
 | `qc-check status [ticket]` | Every run, or one run's phases, sub-steps, findings and where it resumes (`--run`, `--json`) |
 | `qc-check report <ticket>` | The report and evidence (`--path`, `--folder`, `--json`, `--open`) |
 | `qc-check env` | `list`, `add`, `use`, `credentials [--remove]`, `remove` environments and their accounts |

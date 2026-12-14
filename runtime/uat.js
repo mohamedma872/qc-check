@@ -1,0 +1,604 @@
+#!/usr/bin/env node
+'use strict';
+
+// UAT acceptance: one batch of tickets, each ending ACCEPT, REJECT or
+// NEEDS HUMAN, with every result tied to evidence on disk.
+//
+// The batch folder is the run folder `qc-check run uat <tickets>` opens
+// (QC_RUN_DIR), so screenshots, recordings and api captures land beside it:
+//
+//   progress.json     the live state the dashboard reads (this script owns it)
+//   dashboard.html    rebuilt on every change; `uat.js serve` serves it live
+//   report.md/.json   the final report, grouped by issue category
+//   jira/<KEY>.md     comment drafts, posted only by `uat.js publish --yes`
+//   events/           analytics logs and funnel results (qc/funnel.js)
+//
+// The rule that holds everything together: no evidence, no issue. A check
+// that passes or fails, and every issue, must name evidence files inside the
+// batch folder, or it is refused.
+//
+//   node qc/uat.js --help
+
+const fs = require('fs');
+const path = require('path');
+const http = require('http');
+
+const HELP = `uat.js - UAT acceptance batches: progress, verdicts, dashboard, report.
+
+Usage
+  uat.js prereqs [--tickets A,B]          what must be provided before a run, and what is missing
+  uat.js init <A,B,...>                   start (or resume) the batch for these tickets
+  uat.js start <KEY> [--title <t>] [--app <name>]
+  uat.js qa <KEY> <status>                the QA sub-task status as Jira shows it
+  uat.js criterion <KEY> <ID> --text <t> --source story|parent|field|comment|brd|figma
+  uat.js check <KEY> <ID> pass|fail|blocked --kind <kind> --title <t>
+        [--criterion <ID>] [--evidence <file,file>] [--note <t>]
+        kinds: ${'criterion, funnel, journey, race, compat, regression'}
+  uat.js issue <KEY> --title <t> --category <c> --severity critical|major|minor
+        --evidence <file,file> [--check <ID>] [--expected <t>] [--actual <t>] [--steps <t>]
+  uat.js need <KEY> --note <what a person must do>     |  uat.js need --resolve <n>
+  uat.js now <KEY> --text <what is running> [--screenshot <file>]
+  uat.js finish <KEY>                     compute and store the ticket's verdict
+  uat.js status [--json]
+  uat.js report                           write report.md, report.json and jira/<KEY>.md drafts
+  uat.js dashboard                        rebuild dashboard.html
+  uat.js serve [--port 4780]              serve the live dashboard on 127.0.0.1
+  uat.js publish <KEY> --yes              post the Jira draft (needs tracker.publish; approval first)
+
+Options
+  --dir <batch folder>   act on this batch instead of the current run (QC_RUN_DIR)
+
+Evidence paths may be absolute, relative to the repository or relative to the
+batch folder, and must point to files inside the batch folder.`;
+
+const CHECK_KINDS = ['criterion', 'funnel', 'journey', 'race', 'compat', 'regression'];
+const CHECK_STATUS = ['pass', 'fail', 'blocked'];
+const SEVERITIES = ['critical', 'major', 'minor'];
+const CRITERION_SOURCES = ['story', 'parent', 'field', 'comment', 'brd', 'figma'];
+const CATEGORIES = {
+  functional: 'Functional',
+  funnel: 'Funnel and analytics',
+  journey: 'Critical journey',
+  'race-condition': 'Race condition',
+  compatibility: 'Backward and forward compatibility',
+  ui: 'UI and copy',
+  performance: 'Performance',
+  crash: 'Crash or freeze',
+  backend: 'Backend or API',
+  data: 'Data and content',
+  accessibility: 'Accessibility',
+};
+const VERDICTS = { ACCEPT: 'ACCEPT', REJECT: 'REJECT', NEEDS_HUMAN: 'NEEDS HUMAN' };
+const QA_DONE = /^(done|closed|resolved|passed|qa passed|accepted|complete|completed)$/i;
+
+// ------------------------------------------------------------------ store
+
+function progressFile(dir) {
+  return path.join(dir, 'progress.json');
+}
+
+function emptyProgress(batch, env) {
+  const now = new Date().toISOString();
+  return { version: 1, batch, env, startedAt: now, updatedAt: now, status: 'running', order: [], tickets: {}, needs: [], now: null, prereqs: null, log: [] };
+}
+
+function load(dir) {
+  const file = progressFile(dir);
+  if (!fs.existsSync(file)) throw new Error(`no UAT batch in ${dir}: run uat.js init <tickets> first`);
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
+function save(dir, p, note) {
+  p.updatedAt = new Date().toISOString();
+  if (note) {
+    p.log.push({ at: p.updatedAt, text: note });
+    if (p.log.length > 200) p.log = p.log.slice(-200);
+  }
+  const allDone = p.order.length > 0 && p.order.every(k => p.tickets[k].status === 'done');
+  p.status = allDone ? 'done' : 'running';
+  const file = progressFile(dir);
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(p, null, 2)}\n`);
+  fs.renameSync(tmp, file);
+  try {
+    // eslint-disable-next-line global-require
+    fs.writeFileSync(path.join(dir, 'dashboard.html'), require('./uat-dashboard.js').render(p, { dir }));
+  } catch (err) {
+    process.stderr.write(`WARN: dashboard not rebuilt: ${err.message}\n`);
+  }
+  return p;
+}
+
+function newTicket(key) {
+  return { key, title: '', app: '', status: 'queued', qaStatus: null, criteria: [], checks: [], issues: [], verdict: null, reasons: [], startedAt: null, finishedAt: null };
+}
+
+function ticketOf(p, key) {
+  const k = String(key || '').toUpperCase();
+  const t = p.tickets[k];
+  if (!t) throw new Error(`${k || '(none)'} is not in this batch: ${p.order.join(', ')}`);
+  return t;
+}
+
+function parseTickets(value) {
+  const list = String(value || '').split(/[\s,;]+/).map(s => s.trim().toUpperCase()).filter(Boolean);
+  return [...new Set(list)];
+}
+
+// ------------------------------------------------------------------ evidence
+
+// Inside the batch folder and on disk, stored relative to the batch folder.
+function evidencePaths(dir, value, { required }) {
+  const list = String(value === true ? '' : value || '').split(',').map(s => s.trim()).filter(Boolean);
+  if (required && list.length === 0) throw new Error('No evidence, no issue: pass --evidence <file,file> with files from this batch');
+  const root = path.resolve(dir);
+  return list.map((p) => {
+    const candidates = path.isAbsolute(p) ? [p] : [path.resolve(process.cwd(), p), path.resolve(root, p)];
+    const hit = candidates.find(c => fs.existsSync(c) && fs.statSync(c).isFile());
+    if (!hit) throw new Error(`evidence file not found: ${p}`);
+    const rel = path.relative(root, hit);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error(`evidence must be inside the batch folder ${root}: ${p}`);
+    return rel.split(path.sep).join('/');
+  });
+}
+
+function evidenceExists(dir, list) {
+  return Array.isArray(list) && list.length > 0 && list.every(rel => fs.existsSync(path.join(dir, rel)));
+}
+
+// ------------------------------------------------------------------ verdict
+
+// REJECT beats NEEDS HUMAN beats ACCEPT. Every reason is kept, so the report
+// says why, not only what.
+function computeVerdict(t, { dir, needs = [] } = {}) {
+  const reject = [];
+  const human = [];
+  const usable = c => (c.status === 'blocked' ? true : evidenceExists(dir, c.evidence));
+  for (const c of t.checks) {
+    if (!usable(c)) human.push(`${c.id}: its evidence is missing on disk`);
+    else if (c.status === 'fail') reject.push(`${c.id} failed: ${c.title}`);
+    else if (c.status === 'blocked') human.push(`${c.id} blocked: ${c.note || c.title}`);
+  }
+  for (const i of t.issues) {
+    if (!evidenceExists(dir, i.evidence)) continue; // no evidence, no issue
+    if (i.severity === 'critical' || i.severity === 'major') reject.push(`${i.id} ${i.severity}: ${i.title}`);
+  }
+  if (t.criteria.length === 0) human.push('no acceptance criteria were found in the ticket or its parent story');
+  for (const cr of t.criteria) {
+    const passed = t.checks.some(c => c.criterion === cr.id && c.status === 'pass' && evidenceExists(dir, c.evidence));
+    const tried = t.checks.some(c => c.criterion === cr.id);
+    if (!passed && !tried) human.push(`criterion ${cr.id} has no check`);
+  }
+  if (t.qaStatus && !QA_DONE.test(String(t.qaStatus).trim())) human.push(`the QA sub-task is "${t.qaStatus}", not done`);
+  for (const n of needs) if (n.ticket === t.key && !n.resolved) human.push(`waiting on a person: ${n.note}`);
+  if (reject.length) return { verdict: VERDICTS.REJECT, reasons: [...reject, ...human] };
+  if (human.length) return { verdict: VERDICTS.NEEDS_HUMAN, reasons: human };
+  return { verdict: VERDICTS.ACCEPT, reasons: [`${t.criteria.length} criteria and ${t.checks.length} checks passed with evidence`] };
+}
+
+function overallOf(p) {
+  const verdicts = p.order.map(k => p.tickets[k].verdict);
+  if (verdicts.some(v => v === VERDICTS.REJECT)) return 'FAIL';
+  if (verdicts.length && verdicts.every(v => v === VERDICTS.ACCEPT)) return 'PASS';
+  return 'BLOCKED';
+}
+
+function counts(p) {
+  const c = { accepted: 0, rejected: 0, needsHuman: 0, running: 0, queued: 0 };
+  for (const k of p.order) {
+    const t = p.tickets[k];
+    if (t.status === 'queued') c.queued += 1;
+    else if (t.status === 'running') c.running += 1;
+    else if (t.verdict === VERDICTS.ACCEPT) c.accepted += 1;
+    else if (t.verdict === VERDICTS.REJECT) c.rejected += 1;
+    else c.needsHuman += 1;
+  }
+  return c;
+}
+
+// ------------------------------------------------------------------ report
+
+function md(s) {
+  return String(s == null ? '' : s).replace(/\|/g, '\\|').replace(/\n/g, ' ');
+}
+
+function links(list) {
+  return (list || []).map(rel => `[${path.basename(rel)}](${encodeURI(rel)})`).join(', ');
+}
+
+function buildReport(dir, p) {
+  const issues = [];
+  const dropped = [];
+  for (const k of p.order) {
+    for (const i of p.tickets[k].issues) {
+      (evidenceExists(dir, i.evidence) ? issues : dropped).push({ ...i, ticket: k });
+    }
+  }
+  const order = { critical: 0, major: 1, minor: 2 };
+  const groups = {};
+  for (const i of issues) (groups[i.category] = groups[i.category] || []).push(i);
+  for (const g of Object.values(groups)) g.sort((a, b) => order[a.severity] - order[b.severity]);
+  const c = counts(p);
+  const overall = overallOf(p);
+  const json = {
+    batch: p.batch, env: p.env, startedAt: p.startedAt, finishedAt: p.status === 'done' ? p.updatedAt : null,
+    overall, counts: c,
+    tickets: p.order.map(k => {
+      const t = p.tickets[k];
+      return { key: k, title: t.title, app: t.app, verdict: t.verdict || 'NOT FINISHED', reasons: t.reasons, criteria: t.criteria, checks: t.checks, issues: t.issues.filter(i => evidenceExists(dir, i.evidence)) };
+    }),
+    issuesByCategory: Object.fromEntries(Object.entries(groups).map(([k, v]) => [k, v])),
+    droppedForNoEvidence: dropped,
+    needs: p.needs.filter(n => !n.resolved),
+  };
+
+  const out = [];
+  out.push(`# UAT report: ${p.batch}`, '');
+  out.push(`Environment ${p.env || '?'} · started ${p.startedAt} · ${p.order.length} ticket(s)`, '');
+  out.push(`## Overall: ${overall}`, '');
+  out.push(`${c.accepted} accepted, ${c.rejected} rejected, ${c.needsHuman} need a person${c.running + c.queued ? `, ${c.running + c.queued} not finished` : ''}.`, '');
+  out.push('## Verdicts', '', '| Ticket | Title | Verdict | Why |', '|---|---|---|---|');
+  for (const t of json.tickets) out.push(`| ${t.key} | ${md(t.title)} | ${t.verdict} | ${md((t.reasons || []).join('; '))} |`);
+  out.push('', '## Issues by category', '');
+  if (!issues.length) out.push('No issues with evidence were found.', '');
+  for (const [cat, list] of Object.entries(groups)) {
+    out.push(`### ${CATEGORIES[cat] || cat} (${list.length})`, '');
+    for (const i of list) {
+      const detail = [i.expected && `expected ${i.expected}`, i.actual && `actual ${i.actual}`].filter(Boolean).join(', ');
+      out.push(`- **${i.severity}** ${i.ticket} ${i.id}: ${i.title}${detail ? `. ${detail}` : ''}. Evidence: ${links(i.evidence)}`);
+    }
+    out.push('');
+  }
+  const open = p.needs.filter(n => !n.resolved);
+  if (open.length) {
+    out.push('## Needs a person', '');
+    for (const n of open) out.push(`- ${n.ticket}: ${n.note}`);
+    out.push('');
+  }
+  out.push('## Ticket details', '');
+  for (const k of p.order) {
+    const t = p.tickets[k];
+    out.push(`### ${k} ${t.title ? `${t.title} ` : ''}(${t.verdict || 'not finished'})`, '');
+    if (t.qaStatus) out.push(`QA sub-task: ${t.qaStatus}`, '');
+    if (t.criteria.length) {
+      out.push('| Criterion | Source | Result | Evidence |', '|---|---|---|---|');
+      for (const cr of t.criteria) {
+        const list = t.checks.filter(ch => ch.criterion === cr.id);
+        const result = list.length ? list.map(ch => `${ch.id} ${ch.status}`).join(', ') : 'no check';
+        out.push(`| ${cr.id} ${md(cr.text)} | ${cr.source} | ${result} | ${links(list.flatMap(ch => ch.evidence || []))} |`);
+      }
+      out.push('');
+    }
+    const other = t.checks.filter(ch => !ch.criterion);
+    if (other.length) {
+      out.push('| Check | Kind | Result | Evidence |', '|---|---|---|---|');
+      for (const ch of other) out.push(`| ${ch.id} ${md(ch.title)} | ${ch.kind} | ${ch.status}${ch.note ? `: ${md(ch.note)}` : ''} | ${links(ch.evidence)} |`);
+      out.push('');
+    }
+  }
+  if (dropped.length) {
+    out.push('## Not counted', '', 'These were recorded, but their evidence is no longer on disk, so they are not issues:', '');
+    for (const i of dropped) out.push(`- ${i.ticket} ${i.id}: ${i.title}`);
+    out.push('');
+  }
+  return { markdown: `${out.join('\n')}\n`, json };
+}
+
+function jiraDraft(p, t) {
+  const lines = [`QC Agent UAT result for ${t.key}: ${t.verdict || 'not finished'}`, ''];
+  for (const r of t.reasons || []) lines.push(`- ${r}`);
+  const live = t.issues;
+  if (live.length) {
+    lines.push('', 'Issues:');
+    for (const i of live) lines.push(`- [${i.severity}] ${i.title} (${CATEGORIES[i.category] || i.category}). Evidence: ${(i.evidence || []).join(', ')}`);
+  }
+  lines.push('', `Batch ${p.batch} on ${p.env || '?'}. Evidence is in the batch folder and attached where uploaded.`);
+  return `${lines.join('\n')}\n`;
+}
+
+function writeReport(dir, p) {
+  const { markdown, json } = buildReport(dir, p);
+  fs.writeFileSync(path.join(dir, 'report.md'), markdown);
+  fs.writeFileSync(path.join(dir, 'report.json'), `${JSON.stringify(json, null, 2)}\n`);
+  const jira = path.join(dir, 'jira');
+  fs.mkdirSync(jira, { recursive: true });
+  for (const k of p.order) fs.writeFileSync(path.join(jira, `${k}.md`), jiraDraft(p, p.tickets[k]));
+  return json;
+}
+
+// ------------------------------------------------------------------ serve
+
+const TYPES = {
+  '.html': 'text/html; charset=utf-8', '.json': 'application/json', '.md': 'text/plain; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8', '.log': 'text/plain; charset=utf-8', '.xml': 'text/plain; charset=utf-8',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.mp4': 'video/mp4', '.webm': 'video/webm',
+};
+
+function createServer(dir) {
+  const root = path.resolve(dir);
+  return http.createServer((req, res) => {
+    let url;
+    try { url = decodeURIComponent(new URL(req.url, 'http://127.0.0.1').pathname); } catch (_) { url = '/'; }
+    const send = (code, type, body) => { res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store' }); res.end(body); };
+    if (req.method !== 'GET') return send(405, 'text/plain', 'read-only');
+    try {
+      if (url === '/' || url === '/index.html' || url === '/dashboard.html') {
+        // eslint-disable-next-line global-require
+        return send(200, TYPES['.html'], require('./uat-dashboard.js').render(load(root), { dir: root, live: true }));
+      }
+      const file = path.resolve(root, `.${url}`);
+      const rel = path.relative(root, file);
+      const ext = path.extname(file).toLowerCase();
+      if (rel.startsWith('..') || path.isAbsolute(rel) || !TYPES[ext] || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+        return send(404, 'text/plain', 'not found');
+      }
+      return send(200, TYPES[ext], fs.readFileSync(file));
+    } catch (err) {
+      return send(500, 'text/plain', err.message);
+    }
+  });
+}
+
+// ------------------------------------------------------------------ cli
+
+function parseArgv(argv) {
+  const out = { _: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith('--')) {
+      const eq = a.indexOf('=');
+      if (eq > 0) { out[a.slice(2, eq)] = a.slice(eq + 1); continue; }
+      const next = argv[i + 1];
+      out[a.slice(2)] = next !== undefined && !next.startsWith('--') ? (i++, next) : true;
+    } else out._.push(a);
+  }
+  return out;
+}
+
+function str(v) {
+  return typeof v === 'string' ? v.trim() : '';
+}
+
+function batchDir(args) {
+  if (typeof args.dir === 'string') return path.resolve(args.dir);
+  // eslint-disable-next-line global-require
+  const run = require('./runs.js').currentRun();
+  if (!run || !run.dir) throw new Error('no UAT batch in progress: start one with qc-check run uat <tickets>, or pass --dir');
+  return run.dir;
+}
+
+function loadCfg() {
+  try {
+    // eslint-disable-next-line global-require
+    return require('./config.js').loadConfigOptional() || {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function prereqs(tickets) {
+  const cfg = loadCfg();
+  // eslint-disable-next-line global-require
+  return require('./uat-prereqs.js').evaluate({ root: cfg.repoRoot || process.cwd(), cfg, tickets, envName: process.env.QC_ENV || '' });
+}
+
+const out = (s) => process.stdout.write(`${s}\n`);
+
+function cmdInit(args) {
+  const tickets = parseTickets(args._.slice(1).join(','));
+  if (!tickets.length) throw new Error('init needs the tickets: uat.js init ABC-101,ABC-102');
+  const dir = batchDir(args);
+  const pre = prereqs(tickets);
+  let p;
+  try { p = load(dir); } catch (_) { p = emptyProgress(path.basename(path.dirname(path.dirname(dir))), process.env.QC_ENV || path.basename(path.dirname(dir))); }
+  for (const k of tickets) {
+    if (!p.tickets[k]) { p.tickets[k] = newTicket(k); p.order.push(k); }
+  }
+  p.prereqs = pre;
+  save(dir, p, `batch ready with ${p.order.length} ticket(s)`);
+  out(`${pre.ready ? 'OK' : 'NOT READY'}: batch ${p.batch}, ${p.order.length} ticket(s), ${dir}`);
+  if (!pre.ready) {
+    // eslint-disable-next-line global-require
+    out(require('./uat-prereqs.js').format(pre));
+    return 4;
+  }
+  return 0;
+}
+
+function main(argv) {
+  const args = parseArgv(argv);
+  const cmd = args._[0];
+  if (!cmd || args.help || cmd === 'help') { out(HELP); return cmd ? 0 : 1; }
+
+  if (cmd === 'prereqs') {
+    const result = prereqs(parseTickets(args.tickets));
+    // eslint-disable-next-line global-require
+    out(args.json ? JSON.stringify(result, null, 2) : require('./uat-prereqs.js').format(result));
+    return result.ready ? 0 : 4;
+  }
+  if (cmd === 'init') return cmdInit(args);
+
+  const dir = batchDir(args);
+  if (cmd === 'serve') {
+    load(dir);
+    const port = Number(args.port) || 4780;
+    const server = createServer(dir);
+    server.listen(port, '127.0.0.1', () => out(`UAT dashboard: http://127.0.0.1:${server.address().port}/ (Ctrl-C to stop)`));
+    return null;
+  }
+  const p = load(dir);
+  const key = args._[1];
+
+  switch (cmd) {
+    case 'start': {
+      const t = ticketOf(p, key);
+      t.status = t.status === 'done' ? 'done' : 'running';
+      t.startedAt = t.startedAt || new Date().toISOString();
+      if (str(args.title)) t.title = str(args.title);
+      if (str(args.app)) t.app = str(args.app);
+      save(dir, p, `${t.key} started`);
+      out(`OK: ${t.key} running`);
+      return 0;
+    }
+    case 'qa': {
+      const t = ticketOf(p, key);
+      const status = args._.slice(2).join(' ').trim();
+      if (!status) throw new Error('qa needs the status, for example: uat.js qa ABC-101 Done');
+      t.qaStatus = status;
+      save(dir, p, `${t.key} QA sub-task: ${status}`);
+      out(`OK: ${t.key} QA sub-task ${status}`);
+      return 0;
+    }
+    case 'criterion': {
+      const t = ticketOf(p, key);
+      const id = str(args._[2]);
+      if (!id || !str(args.text)) throw new Error('criterion needs an id and --text');
+      if (!CRITERION_SOURCES.includes(str(args.source))) {
+        throw new Error(`--source must be one of ${CRITERION_SOURCES.join(', ')}. Criteria come from the ticket, its parent, a BRD or a design, never from the code`);
+      }
+      const entry = { id, text: str(args.text), source: str(args.source) };
+      const i = t.criteria.findIndex(c => c.id === id);
+      if (i >= 0) t.criteria[i] = entry; else t.criteria.push(entry);
+      save(dir, p, `${t.key} criterion ${id}`);
+      out(`OK: ${t.key} criterion ${id} (${t.criteria.length} in total)`);
+      return 0;
+    }
+    case 'check': {
+      const t = ticketOf(p, key);
+      const id = str(args._[2]);
+      const status = str(args._[3]).toLowerCase();
+      if (!id || !CHECK_STATUS.includes(status)) throw new Error(`check needs an id and one of ${CHECK_STATUS.join(', ')}`);
+      const kind = str(args.kind) || (str(args.criterion) ? 'criterion' : '');
+      if (!CHECK_KINDS.includes(kind)) throw new Error(`--kind must be one of ${CHECK_KINDS.join(', ')}`);
+      if (str(args.criterion) && !t.criteria.some(c => c.id === str(args.criterion))) {
+        throw new Error(`${t.key} has no criterion ${str(args.criterion)}: add it with uat.js criterion first`);
+      }
+      const evidence = evidencePaths(dir, args.evidence, { required: status !== 'blocked' });
+      if (status === 'blocked' && !str(args.note)) throw new Error('a blocked check needs --note saying what blocked it');
+      const entry = { id, kind, title: str(args.title) || id, criterion: str(args.criterion) || null, status, evidence, note: str(args.note), at: new Date().toISOString() };
+      const i = t.checks.findIndex(c => c.id === id);
+      if (i >= 0) t.checks[i] = entry; else t.checks.push(entry);
+      if (t.status === 'queued') { t.status = 'running'; t.startedAt = entry.at; }
+      save(dir, p, `${t.key} ${id} ${status}`);
+      out(`OK: ${t.key} ${id} ${status}${evidence.length ? ` (${evidence.length} evidence file(s))` : ''}`);
+      return 0;
+    }
+    case 'issue': {
+      const t = ticketOf(p, key);
+      const evidence = evidencePaths(dir, args.evidence, { required: true });
+      if (!str(args.title)) throw new Error('issue needs --title');
+      if (!CATEGORIES[str(args.category)]) throw new Error(`--category must be one of ${Object.keys(CATEGORIES).join(', ')}`);
+      if (!SEVERITIES.includes(str(args.severity))) throw new Error(`--severity must be one of ${SEVERITIES.join(', ')}`);
+      if (str(args.check) && !t.checks.some(c => c.id === str(args.check))) throw new Error(`${t.key} has no check ${str(args.check)}`);
+      const id = `I${t.issues.length + 1}`;
+      t.issues.push({ id, title: str(args.title), category: str(args.category), severity: str(args.severity), check: str(args.check) || null,
+        expected: str(args.expected), actual: str(args.actual), steps: str(args.steps), evidence, at: new Date().toISOString() });
+      save(dir, p, `${t.key} issue ${id} (${str(args.severity)})`);
+      out(`OK: ${t.key} issue ${id} recorded with ${evidence.length} evidence file(s)`);
+      return 0;
+    }
+    case 'need': {
+      if (args.resolve !== undefined) {
+        const n = p.needs[Number(args.resolve) - 1];
+        if (!n) throw new Error(`no open item ${args.resolve}`);
+        n.resolved = true;
+        n.resolvedAt = new Date().toISOString();
+        if (str(args.note)) n.answer = str(args.note);
+        save(dir, p, `resolved: ${n.note}`);
+        out(`OK: item ${args.resolve} resolved`);
+        return 0;
+      }
+      const t = ticketOf(p, key);
+      if (!str(args.note)) throw new Error('need needs --note saying what a person must do');
+      p.needs.push({ ticket: t.key, note: str(args.note), at: new Date().toISOString(), resolved: false });
+      save(dir, p, `${t.key} needs a person: ${str(args.note)}`);
+      out(`OK: item ${p.needs.length} added for ${t.key}`);
+      return 0;
+    }
+    case 'now': {
+      const t = ticketOf(p, key);
+      const shot = args.screenshot ? evidencePaths(dir, args.screenshot, { required: true })[0] : null;
+      p.now = { ticket: t.key, text: str(args.text) || 'working', screenshot: shot, at: new Date().toISOString() };
+      save(dir, p);
+      out(`OK: now ${t.key}: ${p.now.text}`);
+      return 0;
+    }
+    case 'finish': {
+      const t = ticketOf(p, key);
+      const v = computeVerdict(t, { dir, needs: p.needs });
+      t.verdict = v.verdict;
+      t.reasons = v.reasons;
+      t.status = 'done';
+      t.finishedAt = new Date().toISOString();
+      if (p.now && p.now.ticket === t.key) p.now = null;
+      save(dir, p, `${t.key} ${v.verdict}`);
+      out(`${v.verdict}: ${t.key}`);
+      for (const r of v.reasons) out(`  ${r}`);
+      return 0;
+    }
+    case 'status': {
+      const c = counts(p);
+      if (args.json) { out(JSON.stringify({ batch: p.batch, status: p.status, counts: c, overall: overallOf(p) }, null, 2)); return 0; }
+      out(`${p.batch} (${p.status}): ${c.accepted} accepted, ${c.rejected} rejected, ${c.needsHuman} need a person, ${c.running} running, ${c.queued} queued`);
+      for (const k of p.order) {
+        const t = p.tickets[k];
+        const tally = CHECK_STATUS.map(s => `${t.checks.filter(ch => ch.status === s).length} ${s}`).join(', ');
+        out(`  ${k.padEnd(12)} ${(t.verdict || t.status).padEnd(12)} ${tally}, ${t.issues.length} issue(s)`);
+      }
+      return 0;
+    }
+    case 'report': {
+      const unfinished = p.order.filter(k => p.tickets[k].status !== 'done');
+      const json = writeReport(dir, p);
+      save(dir, p, 'report written');
+      out(`OK: report ${path.join(dir, 'report.md')} (overall ${json.overall})`);
+      if (unfinished.length) out(`WARN: not finished: ${unfinished.join(', ')}`);
+      return 0;
+    }
+    case 'dashboard': {
+      save(dir, p);
+      out(`OK: ${path.join(dir, 'dashboard.html')}`);
+      return 0;
+    }
+    case 'publish': {
+      const t = ticketOf(p, key);
+      if (args.yes !== true) throw new Error('publish writes to Jira: ask for approval first, then pass --yes');
+      if (!t.verdict) throw new Error(`${t.key} has no verdict yet: run uat.js finish ${t.key}`);
+      const draft = path.join(dir, 'jira', `${t.key}.md`);
+      if (!fs.existsSync(draft)) throw new Error('no Jira draft: run uat.js report first');
+      // eslint-disable-next-line global-require
+      const cp = require('child_process');
+      const tracker = path.join(__dirname, 'tracker.js');
+      const r = cp.spawnSync(process.execPath, [tracker, 'comment', t.key, '--file', draft], { encoding: 'utf8' });
+      out(String(r.stdout || '').trim() || String(r.stderr || '').trim());
+      if (r.status !== 0) return r.status || 1;
+      // eslint-disable-next-line global-require
+      const uatCfg = require('./uat-prereqs.js').readUat(loadCfg().repoRoot || process.cwd()).data || {};
+      if (t.verdict === VERDICTS.ACCEPT && uatCfg.writeBack === 'comment-and-transition' && str(uatCfg.acceptStatus)) {
+        const tr = cp.spawnSync(process.execPath, [tracker, 'transition', t.key, '--to', uatCfg.acceptStatus], { encoding: 'utf8' });
+        out(String(tr.stdout || '').trim() || String(tr.stderr || '').trim());
+        if (tr.status !== 0) return tr.status || 1;
+      }
+      p.log.push({ at: new Date().toISOString(), text: `${t.key} published to Jira` });
+      save(dir, p);
+      return 0;
+    }
+    default:
+      throw new Error(`unknown command "${cmd}"\n\n${HELP}`);
+  }
+}
+
+module.exports = {
+  main, computeVerdict, buildReport, overallOf, counts, createServer, parseTickets, emptyProgress, newTicket,
+  CATEGORIES, VERDICTS, CHECK_KINDS,
+};
+
+if (require.main === module) {
+  try {
+    const code = main(process.argv.slice(2));
+    if (code !== null) process.exitCode = code;
+  } catch (err) {
+    process.stderr.write(`ERROR: ${err && err.message ? err.message : err}\n`);
+    process.exitCode = 1;
+  }
+}
