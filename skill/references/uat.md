@@ -151,7 +151,26 @@ Never edit `progress.json` by hand: the quality gate recomputes every verdict.
 `node qc/uat.js report` writes `report.md` (with the `## Overall:` line: PASS
 when every ticket is accepted, FAIL when any is rejected, else BLOCKED),
 `report.json` and one Jira comment draft per ticket in `jira/<KEY>.md`.
-`node qc/uat.js serve` shows the live dashboard on `127.0.0.1`.
+`node qc/uat.js serve` shows the live dashboard on `127.0.0.1`. The dashboard
+shows everything the report holds, plus every screenshot and recording in the
+batch folder, grouped by ticket and labelled with the check or issue it
+proves.
+
+## Keep the run cheap
+
+The script builds the dashboard and the report, so they cost no tokens. You
+pay only for what you read. So:
+
+- Never open `dashboard.html`, `report.md`, `report.json` or `progress.json`.
+  `node qc/uat.js status` gives the same picture in a few lines.
+- Save every screenshot to a file and pass its path as `--evidence`. Look at
+  one only when you have to judge what it shows, and only once.
+- Fetch each ticket once, with `--out`, and read that file, not the Jira API
+  again.
+- Let `qc/funnel.js verify` read the event logs and use its PASS/FAIL line;
+  don't read the logs yourself.
+- Use UI trees and `--text` notes over extra screenshots where a tree answers
+  the question.
 
 ## 8. Jira write-back, only after approval
 

@@ -589,7 +589,7 @@ function main(argv) {
 }
 
 module.exports = {
-  main, computeVerdict, buildReport, overallOf, counts, createServer, parseTickets, emptyProgress, newTicket,
+  main, computeVerdict, buildReport, jiraDraft, overallOf, counts, createServer, parseTickets, emptyProgress, newTicket,
   CATEGORIES, VERDICTS, CHECK_KINDS,
 };
 

@@ -202,6 +202,37 @@ test('the dashboard escapes text, shows setup first and holds Start while not re
   assert.doesNotMatch(html, /https?:\/\//, 'the page loads nothing from the network');
 });
 
+test('the dashboard shows every screenshot and everything the report holds', () => {
+  const { batch } = makeHost();
+  fs.writeFileSync(path.join(batch, 'screenshots', '003-extra.png'), 'png');
+  fs.writeFileSync(path.join(batch, 'report.md'), '# r');
+  fs.mkdirSync(path.join(batch, 'jira'));
+  fs.writeFileSync(path.join(batch, 'jira', 'ABC-101.md'), 'draft');
+  const p = uat.emptyProgress('UAT-ABC-101', 'stage');
+  p.status = 'done';
+  p.order = ['ABC-101'];
+  p.tickets['ABC-101'] = {
+    ...uat.newTicket('ABC-101'), title: 'Cart badge', status: 'done', verdict: 'REJECT', reasons: ['I1 major: pay tapped twice'],
+    criteria: [{ id: 'AC1', text: 'badge shows', source: 'story' }],
+    checks: [{ id: 'C1', criterion: 'AC1', kind: 'criterion', title: 'badge visible', status: 'pass', note: 'on cart', evidence: ['screenshots/001-cart.png'] }],
+    issues: [{ id: 'I1', category: 'race-condition', severity: 'major', title: 'pay tapped twice', evidence: ['screenshots/002-pay.png', 'screenshots/gone.png'] }],
+  };
+  const html = dashboard.render(p, { dir: batch });
+  for (const shot of ['001-cart.png', '002-pay.png', '003-extra.png']) assert.ok(html.includes(`screenshots/${shot}`), shot);
+  assert.match(html, /C1 badge visible/);
+  assert.match(html, /Not linked to a check or issue/);
+  assert.match(html, /File missing/);
+  assert.match(html, /class="lightbox" id="shot-1"/);
+  assert.match(html, /Overall: FAIL/);
+  assert.match(html, /<th>Why<\/th>/);
+  assert.match(html, /I1 major: pay tapped twice/);
+  assert.match(html, /Draft Jira comment/);
+  assert.match(html, /href="report.md"/);
+  assert.match(html, /href="jira\/ABC-101.md"/);
+  assert.match(html, /on cart/);
+  assert.doesNotMatch(html, /https?:\/\//, 'the page loads nothing from the network');
+});
+
 test('serve shows the dashboard and evidence, and refuses paths outside the batch', async () => {
   const { host, batch } = makeHost();
   cli(host, batch, 'init', 'ABC-101');
