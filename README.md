@@ -208,7 +208,7 @@ counters, tickets with progress, what needs a person, what is running now, and
 issues grouped by category with their evidence. The rule is **no evidence, no
 issue**. The final `report.md` groups issues by category, and Jira comments
 are only drafted: `uat.js publish <KEY> --yes` posts one after a person
-approves it. See the [UAT workflow](skill/references/uat.md).
+approves it. People running a batch start with the [UAT setup and run guide](docs/UAT.md): what to install, what each team provides and who owns it, and how to run and publish. The agent follows the [UAT workflow](skill/references/uat.md).
 
 ## Why this exists
 
