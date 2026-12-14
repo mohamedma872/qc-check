@@ -16,6 +16,27 @@ verdict:
 The rule behind every verdict is **no evidence, no issue**. An issue without a
 screenshot, recording, log or other file from the run is not counted.
 
+## Sources: Jira is required, BRD and Figma are optional
+
+| Source | Need | How it is used |
+|---|---|---|
+| **Jira** | Required | The tickets, their parent stories, criteria fields and comments. Acceptance criteria come from here first. A batch never starts without Jira access. |
+| **BRD** | Optional | Pass `--brd <file>`. Extra criteria and expected behaviour. |
+| **Figma** | Optional | Pass `--figma <link or export>`. Expected screens and copy. A link needs access; a local export always works. |
+
+When Jira and a BRD or design disagree, the ticket wins and the difference is
+raised under **Needs a person**. Criteria never come from the app's code.
+
+## Steps at a glance
+
+1. **Set up your machine once:** Node, qc-check, Appium, a device, Jira access and the app login (section 1).
+2. **Collect what each team provides** into `qc.uat.json` and `qc.funnels.json` (section 2).
+3. **Check readiness:** `node qc/uat.js prereqs` until it says Ready.
+4. **Run the batch:** `qc-check run uat ABC-101,ABC-102 --env uat`, adding `--brd` and `--figma` if you have them (section 4).
+5. **Watch and answer:** `node qc/uat.js serve`, and answer anything under Needs a person.
+6. **Read the results:** `report.md` and the dashboard, one verdict per ticket (section 5).
+7. **Post to Jira after approval:** `node qc/uat.js publish ABC-101 --yes` (section 6).
+
 ## 1. Set up your machine (once per person)
 
 | What | How |
@@ -89,6 +110,8 @@ release. "Per ticket" means it comes with each batch.
 |---|---|---|---|---|
 | Read-only Jira access for a UAT account | Delivery lead | Per app | Required | Environment variables above |
 | The tickets, each with acceptance criteria on the story and a finished QA sub-task | Product owner | Per ticket | Required | The `qc-check run uat` command |
+| BRD for the release | Product owner | Per release | Optional | `--brd <file>` on the run command |
+| Figma design or a local export | Design team | Per release | Optional | `--figma <link or export>` on the run command |
 | Write-back choice: comment only, or also move accepted tickets | Product owner | Per app | Optional | `writeBack` (`comment` or `comment-and-transition`) and `acceptStatus` |
 
 ### Builds and environments
@@ -174,7 +197,11 @@ not fire twice. Start from `qc.funnels.example.json`.
 ## 4. Run a batch
 
 ```bash
+# Jira only
 qc-check run uat ABC-101,ABC-102,ABC-103 --env uat
+
+# With the optional BRD and design
+qc-check run uat ABC-101,ABC-102 --env uat --brd docs/BRD.pdf --figma docs/design.pdf
 ```
 
 1. qc-check checks the prerequisites and stops if a required item is missing.

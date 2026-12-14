@@ -46,7 +46,10 @@ node qc/tracker.js get ABC-101 --with-parent --with-comments --out <batch>/ticke
 
 (or the configured tracker tool). Read-only. A UAT sub-task is often empty:
 its acceptance criteria are on the parent story, in a criteria field, in a
-comment, or in a linked BRD or design. Note the QA sub-task's status.
+comment, or in a BRD or design. Jira is the required source. A BRD or design
+is optional: use one only when the run was given it (`--brd`, `--figma`) or
+the ticket links it, and when it disagrees with the ticket, the ticket wins
+and you add a `need`. Note the QA sub-task's status.
 
 ```
 node qc/uat.js start ABC-101 --title "<summary>" --app <app>

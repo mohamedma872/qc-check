@@ -194,8 +194,9 @@ Reports include `concurrency.json` alongside the existing summary and evidence.
 
 Product owners or the delivery team share tickets; `qc-check run uat
 ABC-101,ABC-102` gives each one ACCEPT, REJECT or NEEDS HUMAN, with the
-evidence behind it. Acceptance criteria come from the ticket, its parent story,
-comments, a BRD or a design, never from the code. Beyond the criteria, the
+evidence behind it. Jira is required; a BRD (`--brd`) and a Figma design
+(`--figma`) are optional. Acceptance criteria come from the ticket, its parent
+story and comments, then the BRD or design if given, never from the code. Beyond the criteria, the
 batch checks analytics funnels (`qc/funnel.js`, from a debug-only event tap or
 Firebase and Adjust verbose logs), the critical journeys the ticket touches,
 race conditions, and backward and forward compatibility for mobile.

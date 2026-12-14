@@ -18,7 +18,7 @@ const uat = require('../runtime/uat.js');
 const prereqs = require('../runtime/uat-prereqs.js');
 const dashboard = require('../runtime/uat-dashboard.js');
 const gate = require('../runtime/quality-gate.js');
-const { resolveTarget } = require('../cli/prompt.js');
+const { resolveTarget, uatSourcesLines } = require('../cli/prompt.js');
 
 let passed = 0;
 const pending = [];
@@ -69,6 +69,16 @@ test('the uat target splits, uppercases and dedupes tickets into a stable batch 
   assert.strictEqual(a.id.slice(-6), b.id.slice(-6), 'the same tickets in another order share the hash');
   assert.strictEqual(resolveTarget(['uat', 'ABC-7']).id, 'UAT-ABC-7');
   assert.strictEqual(resolveTarget(['uat']).id, null);
+});
+
+test('a UAT batch needs Jira; a BRD and a design are optional sources', () => {
+  assert.match(uatSourcesLines({}).join('\n'), /Jira only/);
+  const both = uatSourcesLines({ brd: 'docs/BRD.pdf', figma: 'docs/design.pdf' }).join('\n');
+  assert.match(both, /BRD: "docs\/BRD.pdf" \(record criteria from it with --source brd\)/);
+  assert.match(both, /Design: "docs\/design.pdf" \(record criteria from it with --source figma\)/);
+  assert.match(both, /the ticket wins/);
+  const jira = prereqs.ITEMS.find(i => i[1] === 'jira-access');
+  assert.strictEqual(jira[5], 'required', 'Jira access is required');
 });
 
 test('prerequisites: missing file blocks; the example files make it ready', () => {

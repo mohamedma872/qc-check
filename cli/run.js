@@ -355,7 +355,7 @@ async function run(args) {
   // The PR is read now (read-only), so the run folder is named after the ticket
   // id it resolves to and the prompt can name the branch under test.
   if (target.mode === 'pr') target = resolvePrTarget(host, target);
-  if (['pr','sweep'].includes(target.mode)) {
+  if (['pr','sweep','uat'].includes(target.mode)) {
     target.sources = {};
     for (const name of ['brd','figma']) {
       if (args[name] === undefined) continue;
@@ -548,8 +548,8 @@ Targets
 Options
   --dir <path>      use this repository instead of the current one
   --env <name>      the environment to test; build, backend and account follow it
-  --brd <path>      optional business requirements document for a PR or sweep
-  --figma <source>  optional Figma design link or local export for a PR or sweep
+  --brd <path>      optional business requirements document for a PR, sweep or uat batch
+  --figma <source>  optional Figma design link or local export for a PR, sweep or uat batch
   --allow-protected required to target a protected environment such as prod
   --headless        no questions: auto-approve the plan, no commits, no publishing
   --agent <kind>    override agent.kind for this run: claude, codex, custom, none
@@ -571,6 +571,7 @@ Examples
   qc-check run all --headless
   qc-check run fix ABC-123 --agent codex
   qc-check run uat ABC-101,ABC-102,ABC-103
+  qc-check run uat ABC-101,ABC-102 --brd docs/BRD.pdf --figma <design-link-or-export>
   qc-check run ABC-123 --dry-run`);
 }
 
