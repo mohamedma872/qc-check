@@ -551,6 +551,115 @@ test('setup --uat works in an empty folder and asks nothing about code', () => {
   assert.strictEqual(fs.readFileSync(path.join(dir, 'qc.uat.json'), 'utf8'), '{"contact":"me"}');
 });
 
+const security = require('../runtime/uat-security.js');
+
+// Shaped like a real MobSF 4.7 report_json and scorecard.
+const MOBSF_REPORT = {
+  app_name: 'Shop', package_name: 'com.example.shop', version_name: '2.14.0', version_code: '210', md5: 'a'.repeat(32),
+  code_analysis: { findings: {
+    android_insecure_ssl: { files: { 'a/B.java': '1' }, metadata: { severity: 'high', 'owasp-mobile': 'M3: Insecure Communication', masvs: 'MSTG-NETWORK-3', cwe: 'CWE-295: Improper Certificate Validation', description: 'Insecure Implementation of SSL. Trusting all the certificates is a critical Security Hole.' } },
+    android_hardcoded: { files: { 'a/C.java': '2' }, metadata: { severity: 'warning', 'owasp-mobile': 'm9', description: 'Files may contain hardcoded sensitive information like usernames, passwords, keys etc.' } },
+  } },
+  manifest_analysis: { manifest_findings: [{ rule: 'app_allowbackup', title: 'Application Data can be Backed up', severity: 'warning' }] },
+};
+const MOBSF_CARD = {
+  security_score: 48,
+  high: [
+    { title: 'Insecure Implementation of SSL. Trusting all the certificates is a critical Security Hole.', description: 'Insecure Implementation of SSL. Trusting all the certificates is a critical Security Hole.\nFiles: a/B.java', section: 'code' },
+    { title: 'Application vulnerable to Janus Vulnerability', description: 'Signed with v1 only.', section: 'certificate' },
+    { title: 'Application vulnerable to Janus Vulnerability', description: 'duplicate', section: 'certificate' },
+  ],
+  warning: [
+    { title: 'Files may contain hardcoded sensitive information like usernames, passwords, keys etc.', description: 'x', section: 'code' },
+    { title: 'Application Data can be Backed up', description: 'allowBackup is true', section: 'manifest' },
+    { title: 'This app may contain hardcoded secrets', description: 'The following secrets were identified from the app.\n"api_key" : "AIzaFAKEFAKEFAKE"', section: 'secrets' },
+  ],
+  info: [{ title: 'The App logs information.', description: '', section: 'code' }],
+  secure: [{ title: 'No trackers', section: 'trackers' }],
+};
+
+test('MobSF findings keep MobSF\'s OWASP label, map only unlabelled sections, and hide secrets', () => {
+  const r = security.parseReport(MOBSF_REPORT, MOBSF_CARD);
+  assert.strictEqual(r.score, 48);
+  assert.deepStrictEqual(r.counts, { high: 2, warning: 3, info: 1, secure: 1 });
+  assert.deepStrictEqual(r.app, { name: 'Shop', id: 'com.example.shop', version: '2.14.0', build: '210' });
+  const ssl = r.findings.find(f => /SSL/.test(f.title));
+  assert.strictEqual(ssl.owaspLabel, 'M3: Insecure Communication');
+  assert.strictEqual(ssl.mapped, false);
+  assert.match(ssl.cwe, /CWE-295/);
+  assert.strictEqual(r.findings.find(f => /hardcoded sensitive/.test(f.title)).owaspLabel, 'M9: Reverse Engineering');
+  const backup = r.findings.find(f => f.section === 'manifest');
+  assert.ok(backup.owaspLabel.startsWith('M1:') && backup.mapped);
+  assert.strictEqual(r.findings.find(f => f.section === 'certificate').owaspLabel, security.NOT_MAPPED);
+  assert.doesNotMatch(JSON.stringify(r), /AIzaFAKE/, 'the secrets themselves never reach the summary');
+  const groups = security.byOwasp([{ platform: 'android', ...r }]).map(g => g.label);
+  assert.deepStrictEqual(groups, ['M1: Improper Platform Usage', 'M3: Insecure Communication', 'M9: Reverse Engineering', security.NOT_MAPPED]);
+  assert.throws(() => security.resolveServer({ flag: 'http://user:pw@127.0.0.1:8000' }), /MOBSF_API_KEY/);
+  assert.throws(() => security.resolveServer({ flag: 'file:///etc' }), /http/);
+  assert.strictEqual(security.resolveServer({ uat: {}, env: {} }), security.DEFAULT_SERVER);
+});
+
+function fakeMobsf(calls) {
+  return async ({ url, headers, body }) => {
+    const endpoint = new URL(url).pathname;
+    calls.push({ endpoint, auth: headers.Authorization, body: body.toString('latin1') });
+    const json = (o) => ({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(o)) });
+    if (headers.Authorization !== 'test-key') return { status: 401, headers: {}, body: Buffer.from('{"error":"unauthorized"}') };
+    if (endpoint === '/api/v1/upload') return json({ hash: 'a'.repeat(32), scan_type: 'apk', file_name: 'app.apk' });
+    if (endpoint === '/api/v1/scan') return json({ ok: true });
+    if (endpoint === '/api/v1/report_json') return json(MOBSF_REPORT);
+    if (endpoint === '/api/v1/scorecard') return json(MOBSF_CARD);
+    if (endpoint === '/api/v1/download_pdf') return { status: 200, headers: {}, body: Buffer.from('%PDF-1.4 fake') };
+    return { status: 404, headers: {}, body: Buffer.from('{"error":"nope"}') };
+  };
+}
+
+test('uat.js security scans the build with MobSF and adds it to the batch report and dashboard', async () => {
+  const { host, batch } = makeHost();
+  cli(host, batch, 'init', 'ABC-101');
+  const apk = path.join(host, 'app.apk');
+  fs.writeFileSync(apk, 'PK fake apk');
+  const calls = [];
+  const lines = [];
+  const write = process.stdout.write;
+  const run = async (argv, env) => {
+    process.stdout.write = (s) => { lines.push(String(s)); return true; };
+    try {
+      return await uat.main(argv, { cfg: { repoRoot: host }, uat: {}, runDir: batch, env, request: fakeMobsf(calls) });
+    } finally {
+      process.stdout.write = write;
+    }
+  };
+  await assert.rejects(run(['security', '--android', apk], {}), /MOBSF_API_KEY/);
+  await assert.rejects(run(['security', '--ios', path.join(host, 'App.app')], { MOBSF_API_KEY: 'test-key' }), /not found/);
+  const code = await run(['security', '--android', apk, '--fail-on', 'high'], { MOBSF_API_KEY: 'test-key' });
+  assert.strictEqual(code, 4, lines.join(''));
+  assert.deepStrictEqual(calls.map(c => c.endpoint), ['/api/v1/upload', '/api/v1/scan', '/api/v1/report_json', '/api/v1/scorecard', '/api/v1/download_pdf']);
+  assert.ok(calls.every(c => c.auth === 'test-key'));
+  assert.match(calls[0].body, /filename="app\.apk"[\s\S]*PK fake apk/);
+  assert.strictEqual(calls[1].body, `hash=${'a'.repeat(32)}`);
+  for (const f of ['security.json', 'android-mobsf.json', 'android-mobsf.pdf']) assert.ok(fs.existsSync(path.join(batch, 'security', f)), f);
+  const p = progress(batch);
+  assert.strictEqual(p.security.results[0].score, 48);
+  assert.deepStrictEqual(p.security.results[0].evidence, ['security/android-mobsf.json', 'security/android-mobsf.pdf']);
+  for (const f of ['progress.json', path.join('security', 'security.json'), 'dashboard.html']) {
+    assert.doesNotMatch(fs.readFileSync(path.join(batch, f), 'utf8'), /test-key/, `${f} holds the API key`);
+  }
+  const { markdown, json } = uat.buildReport(batch, p);
+  assert.match(markdown, /## Security \(MobSF\)/);
+  assert.match(markdown, /### M3: Insecure Communication \(1\)/);
+  assert.strictEqual(json.security.results.length, 1);
+  assert.match(fs.readFileSync(path.join(batch, 'dashboard.html'), 'utf8'), /id="security"[\s\S]*M3: Insecure Communication/);
+  assert.strictEqual(json.overall, uat.overallOf(p), 'the scan does not change the verdicts');
+  // No evidence, no issue: a deleted MobSF report drops the result.
+  fs.unlinkSync(path.join(batch, 'security', 'android-mobsf.json'));
+  assert.strictEqual(uat.buildReport(batch, p).json.security.results.length, 0);
+  assert.strictEqual(await run(['security', '--android', apk], { MOBSF_API_KEY: 'wrong' }), 1, 'a refused key is a failed scan');
+  const after = progress(batch).security;
+  assert.match(after.errors[0].error, /refused the API key/);
+  assert.strictEqual(after.results[0].score, 48, 'a failed rescan keeps the last good scan');
+});
+
 (async () => {
   for (const t of pending) await t();
   console.log(`\n${passed} uat test(s) passed`);

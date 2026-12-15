@@ -56,6 +56,20 @@ unless the person gave you the file; then use
 phones count as evidence the same way emulators do; say in the report which
 device each check ran on.
 
+If the person gave you the build files and `MOBSF_API_KEY` is set (prereqs
+shows "MobSF server and API key" as ok), scan them once per batch:
+
+```
+node qc/uat.js security --android <file.apk> --ios <file.ipa>
+```
+
+The script uploads the files to MobSF, saves its reports in `security/` and
+adds a Security section to the report and dashboard, grouped by OWASP
+category. It costs no tokens: read only the summary it prints, never the
+MobSF JSON or PDF. Do not file MobSF findings as ticket issues or change a
+verdict because of them; they stay in the Security section. If the key is not
+set, skip the scan and say so in the report. Never print or store the key.
+
 ## 1. Fetch each ticket
 
 ```

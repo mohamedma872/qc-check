@@ -35,6 +35,10 @@ Usage
                                           check the version (builds)
   uat.js builds [--json]                  does every connected device run the build named in
                                           qc.uat.json? Saved as builds.json in the batch folder
+  uat.js security [--android <file.apk>] [--ios <file.ipa>] [--server <url>] [--fail-on high|warning]
+                                          optional MobSF scan of the build files, grouped by
+                                          OWASP category; key from MOBSF_API_KEY. Saved in the
+                                          batch folder (security/) and shown in the report
   uat.js init <A,B,...>                   start (or resume) the batch for these tickets
   uat.js start <KEY> [--title <t>] [--app <name>]
   uat.js qa <KEY> <status>                the QA sub-task status as Jira shows it
@@ -238,6 +242,7 @@ function buildReport(dir, p) {
     issuesByCategory: Object.fromEntries(Object.entries(groups).map(([k, v]) => [k, v])),
     droppedForNoEvidence: dropped,
     needs: p.needs.filter(n => !n.resolved),
+    security: securityOf(dir, p),
   };
 
   const out = [];
@@ -257,6 +262,7 @@ function buildReport(dir, p) {
     }
     out.push('');
   }
+  if (json.security) out.push(...securityMarkdown(json.security));
   const open = p.needs.filter(n => !n.resolved);
   if (open.length) {
     out.push('## Needs a person', '');
@@ -292,6 +298,38 @@ function buildReport(dir, p) {
   return { markdown: `${out.join('\n')}\n`, json };
 }
 
+// The MobSF scan, keeping only results whose report is still on disk.
+function securityOf(dir, p) {
+  if (!p.security) return null;
+  const results = (p.security.results || []).filter(r => evidenceExists(dir, (r.evidence || []).slice(0, 1)));
+  return { ...p.security, results };
+}
+
+function securityMarkdown(sec) {
+  // eslint-disable-next-line global-require
+  const { byOwasp } = require('./uat-security.js');
+  const out = ['## Security (MobSF)', '', `MobSF static scan at ${sec.checkedAt}, grouped by ${sec.owaspList || 'OWASP Mobile Top 10'}. It does not change the ticket verdicts.`, ''];
+  if (sec.results.length) {
+    out.push('| Platform | File | Score | High | Warning | MobSF report |', '|---|---|---|---|---|---|');
+    for (const r of sec.results) {
+      const app = [r.app.name, r.app.version && `version ${r.app.version}`, r.app.build && `build ${r.app.build}`].filter(Boolean).join(', ');
+      out.push(`| ${r.platform} | ${md(r.file)}${app ? ` (${md(app)})` : ''} | ${r.score == null ? '?' : r.score}/100 | ${r.counts.high} | ${r.counts.warning} | ${links(r.evidence)} |`);
+    }
+    out.push('');
+  }
+  for (const e of sec.errors || []) out.push(`- Not scanned: ${e.platform} ${e.file}: ${e.error}`);
+  if ((sec.errors || []).length) out.push('');
+  for (const g of byOwasp(sec.results)) {
+    out.push(`### ${g.label} (${g.findings.length})`, '');
+    for (const f of g.findings) {
+      const meta = [f.section, f.mapped && 'OWASP mapped from the section', f.masvs, f.cwe].filter(Boolean).join(', ');
+      out.push(`- **${f.severity}** ${f.platform}: ${f.title} (${meta})`);
+    }
+    out.push('');
+  }
+  return out;
+}
+
 function jiraDraft(p, t) {
   const lines = [`QC Agent UAT result for ${t.key}: ${t.verdict || 'not finished'}`, ''];
   for (const r of t.reasons || []) lines.push(`- ${r}`);
@@ -320,6 +358,7 @@ const TYPES = {
   '.html': 'text/html; charset=utf-8', '.json': 'application/json', '.md': 'text/plain; charset=utf-8',
   '.txt': 'text/plain; charset=utf-8', '.log': 'text/plain; charset=utf-8', '.xml': 'text/plain; charset=utf-8',
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.mp4': 'video/mp4', '.webm': 'video/webm',
+  '.pdf': 'application/pdf',
 };
 
 function createServer(dir) {
@@ -460,11 +499,63 @@ function cmdBuilds(cmd, args, deps) {
   return result.ok ? 0 : 4;
 }
 
+// Optional MobSF scan. Async: main returns its promise.
+async function cmdSecurity(args, deps) {
+  // eslint-disable-next-line global-require
+  const S = require('./uat-security.js');
+  const env = deps.env || process.env;
+  const cfg = deps.cfg || loadCfg();
+  const root = cfg.repoRoot || process.cwd();
+  // eslint-disable-next-line global-require
+  const uat = deps.uat || require('./uat-prereqs.js').readUat(root).data || {};
+  const files = {};
+  for (const k of ['android', 'ios']) if (str(args[k])) files[k] = path.resolve(str(args[k]));
+  const failOn = str(args['fail-on']);
+  if (failOn && failOn !== 'high' && failOn !== 'warning') throw new Error('--fail-on takes high or warning');
+  const server = S.resolveServer({ flag: str(args.server), uat, env });
+  let dir = null;
+  let p = null;
+  try {
+    dir = deps.runDir || batchDir(args);
+    p = load(dir);
+  } catch (_) {
+    if (typeof args.dir === 'string') throw new Error(`no UAT batch in ${path.resolve(args.dir)}`);
+    dir = null;
+  }
+  const outDir = dir || path.join(root, (cfg.project && cfg.project.reportsDir) || 'qc-reports');
+  const summary = await S.scan({
+    files, server, apiKey: env.MOBSF_API_KEY, outDir, request: deps.request, log: s => out(s),
+    rel: f => path.relative(outDir, f).split(path.sep).join('/'),
+  });
+  out('');
+  out(S.format(summary));
+  out('');
+  out(`Saved in ${path.join(outDir, 'security')}`);
+  if (p) {
+    // A platform that failed this time keeps its last good scan.
+    const fresh = new Set(summary.results.map(r => r.platform));
+    const kept = ((p.security && p.security.results) || []).filter(r => !fresh.has(r.platform));
+    p.security = { ...summary, results: [...summary.results, ...kept] };
+    const t = summary.results.reduce((a, r) => ({ high: a.high + r.counts.high, warning: a.warning + r.counts.warning }), { high: 0, warning: 0 });
+    save(dir, p, `security scan: ${t.high} high, ${t.warning} warning${summary.errors.length ? `, ${summary.errors.length} not scanned` : ''}`);
+    if (fs.existsSync(path.join(dir, 'report.md'))) writeReport(dir, p);
+  } else {
+    out('NOTE: no UAT batch is running, so the scan is not in a batch report. Run it again after uat.js init to add it.');
+  }
+  if (summary.errors.length) return 1;
+  if (failOn) {
+    const hit = summary.results.some(r => r.counts.high > 0 || (failOn === 'warning' && r.counts.warning > 0));
+    if (hit) return 4;
+  }
+  return 0;
+}
+
 function main(argv, deps = {}) {
   const args = parseArgv(argv);
   const cmd = args._[0];
   if (!cmd || args.help || cmd === 'help') { out(HELP); return cmd ? 0 : 1; }
   if (cmd === 'devices' || cmd === 'install' || cmd === 'builds') return cmdBuilds(cmd, args, deps);
+  if (cmd === 'security') return cmdSecurity(args, deps);
 
   if (cmd === 'prereqs') {
     const result = prereqs(parseTickets(args.tickets));
@@ -652,7 +743,12 @@ module.exports = {
 if (require.main === module) {
   try {
     const code = main(process.argv.slice(2));
-    if (code !== null) process.exitCode = code;
+    if (code && typeof code.then === 'function') {
+      code.then((c) => { process.exitCode = c; }, (err) => {
+        process.stderr.write(`ERROR: ${err && err.message ? err.message : err}\n`);
+        process.exitCode = 1;
+      });
+    } else if (code !== null) process.exitCode = code;
   } catch (err) {
     process.stderr.write(`ERROR: ${err && err.message ? err.message : err}\n`);
     process.exitCode = 1;

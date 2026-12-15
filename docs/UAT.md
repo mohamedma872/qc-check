@@ -42,6 +42,9 @@ raised under **Needs a person**. Criteria never come from the app's code.
 7. **Read the results:** `report.md` and the dashboard, one verdict per ticket (section 5).
 8. **Post to Jira after approval:** `node qc/uat.js publish ABC-101 --yes` (section 6).
 
+Optional, once the batch has started: **scan the build files for security issues**
+with MobSF, `node qc/uat.js security --android app.apk --ios app.ipa` (section 5).
+
 ## 1. Set up your machine (once per person)
 
 | What | How |
@@ -289,6 +292,7 @@ qc-reports/UAT-ABC-101-plus2-<hash>/<env>/<run-id>/
   report.md           the report for people, issues grouped by category
   report.json         the same, for tools
   jira/ABC-101.md     the draft Jira comment for each ticket
+  security/           the MobSF reports, when you ran the optional security scan
   screenshots/  recordings/  trees/  api/  events/
 ```
 
@@ -297,6 +301,62 @@ run id, so an older run is never overwritten.
 
 The overall result in `report.md` is **PASS** when every ticket is accepted,
 **FAIL** when any ticket is rejected, and **BLOCKED** otherwise.
+
+### Optional: security scan with MobSF
+
+[MobSF](https://github.com/MobSF/Mobile-Security-Framework-MobSF) (Mobile
+Security Framework) checks the build file itself: how it is signed, its
+manifest or Info.plist settings, insecure network and TLS code, weak
+cryptography, hard-coded keys and more. qc-check sends the build to your MobSF,
+reads its report and lists the findings by **OWASP Mobile Top 10** category,
+with the security score, in `report.md` and on the dashboard. It is a static
+scan of the file, so it doesn't use the phones and costs no AI tokens.
+
+1. Start MobSF once, on your computer or a team server, with docker. Pick any
+   long random key; MobSF accepts API calls only with it:
+
+   ```bash
+   docker run -d --name mobsf -p 8000:8000 -e MOBSF_API_KEY=<a long random key> \
+     opensecurity/mobile-security-framework-mobsf:latest
+   ```
+
+   If someone already runs MobSF for the team, ask them for its address and
+   API key instead (the key is on its API docs page, `/api_docs`).
+2. Give qc-check the key in the terminal you run it from. It is read from the
+   environment only and is never saved:
+
+   ```bash
+   export MOBSF_API_KEY=<the same key>
+   ```
+
+   For a team server, also set `security.mobsfUrl` in `qc.uat.json` (or
+   `MOBSF_URL`, or pass `--server`). The default is `http://127.0.0.1:8000`.
+3. Scan the same files you installed for the batch:
+
+   ```bash
+   node qc/uat.js security --android app-uat.apk --ios app-uat.ipa
+   ```
+
+Android takes an `.apk` (or `.aab`, `.apks`, `.xapk`); iOS takes an `.ipa`.
+Ask the mobile team for the `.ipa` they export from Xcode: an app installed
+from TestFlight or the App Store is encrypted, so MobSF can see little of its
+code. A simulator `.app` can't be scanned.
+
+The results go in the batch's `security/` folder: MobSF's full JSON report and
+its PDF per platform, and `security.json` with the summary. `report.md` gets a
+**Security (MobSF)** section with the score, the number of high and warning
+findings, and each finding under its OWASP category. qc-check keeps the
+category MobSF gives each finding. MobSF uses the 2016 OWASP Mobile Top 10 for
+its own labels, so qc-check does too. Manifest and network findings that MobSF
+leaves unlabelled are put under M1 and M3 and marked "mapped from the section";
+anything else unlabelled stays under "Not mapped to OWASP by MobSF".
+
+The scan does not change the ticket verdicts. Add `--fail-on high` (or
+`--fail-on warning`) if a pipeline should stop on such findings: the command
+then exits with code 4. MobSF's reports can contain strings found inside the
+app, such as keys, so keep the batch folder within the team. Run it again after
+`uat.js init` if you scanned before the batch started, so the results land in
+the batch report.
 
 ## 6. Post to Jira (after approval)
 
@@ -328,6 +388,9 @@ required item first, so the agent doesn't stop to ask.
 
 | You see | What to do |
 |---|---|
+| `set MOBSF_API_KEY` | Export the key your MobSF was started with (section 5) |
+| `could not reach MobSF` | Start MobSF (`docker start mobsf`), or check `security.mobsfUrl` or `--server` |
+| `MobSF refused the API key` | The key in `MOBSF_API_KEY` is not the one MobSF was started with |
 | `NOT READY: ... required item(s) missing` | Run `node qc/uat.js prereqs` and fill in what it lists |
 | `set JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN` | Export the three variables in the shell that runs qc-check |
 | `appium is not answering` | Start Appium with `appium` |

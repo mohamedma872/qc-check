@@ -207,6 +207,9 @@ connected real phones, emulators and simulators, `node qc/uat.js install`
 installs an `.apk` or `.ipa` on them, and `node qc/uat.js builds` proves each
 one runs the UAT build (a run refuses to start otherwise; TestFlight and Play
 test builds are installed by hand and checked the same way).
+An optional `node qc/uat.js security --android app.apk --ios app.ipa` sends the
+build files to your own MobSF and adds its findings, grouped by OWASP Mobile
+Top 10 category with the security score, to the report and the dashboard.
 
 Before a batch, fill `qc.uat.json` (setup writes it blank; `qc.uat.example.json`
 shows filled-in values) and the funnels in `qc.funnels.json`; `node qc/uat.js prereqs` lists what is still

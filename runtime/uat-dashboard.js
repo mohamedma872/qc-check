@@ -215,6 +215,32 @@ function issuesSection(p, dir, CATEGORIES) {
     <p class="meta">No evidence, no issue: every issue here links the files that prove it.</p>${body}${gone}</section>`;
 }
 
+function securitySection(p, dir) {
+  const sum = p.security;
+  if (!sum || (!(sum.results || []).length && !(sum.errors || []).length)) return '';
+  // eslint-disable-next-line global-require
+  const { byOwasp } = require('./uat-security.js');
+  const live = (sum.results || []).filter(r => !dir || ((r.evidence || []).length && fs.existsSync(path.join(dir, r.evidence[0]))));
+  const rows = live.map(r => {
+    const app = [r.app && r.app.name, r.app && r.app.version && `version ${r.app.version}`, r.app && r.app.build && `build ${r.app.build}`].filter(Boolean).join(', ');
+    return `<tr><td>${esc(r.platform)}</td><td>${esc(r.file)}<div class="meta">${esc(app)}</div></td><td><strong>${r.score == null ? '?' : esc(r.score)}</strong>/100</td><td><span class="sev high">${r.counts.high} high</span> <span class="sev warning">${r.counts.warning} warning</span> <span class="meta">${r.counts.info} info</span></td><td class="evidence">${evidenceLinks(r.evidence, dir)}</td></tr>`;
+  }).join('');
+  const failed = (sum.errors || []).map(e => `<li><strong>${esc(e.platform)}</strong> ${esc(e.file)}: ${esc(e.error)}</li>`).join('');
+  const groups = byOwasp(live).map(g => `
+      <h3>${esc(g.label)} <span class="pill">${g.findings.length}</span></h3>
+      <ul class="issues">${g.findings.map(f => `
+        <li><span class="sev ${esc(f.severity)}">${esc(f.severity)}</span>
+          <strong>${esc(f.platform)}</strong> ${esc(f.title)}
+          <div class="meta">${esc(f.section)}${f.mapped ? ' · OWASP mapped from the section' : ''}${f.masvs ? ` · ${esc(f.masvs)}` : ''}${f.cwe ? ` · ${esc(f.cwe)}` : ''}</div></li>`).join('')}
+      </ul>`).join('');
+  return `
+  <section class="card" id="security"><h2>Security (MobSF)</h2>
+    <p class="meta">MobSF static scan of the build files, ${esc(sum.checkedAt)}. Grouped by ${esc(sum.owaspList || 'OWASP Mobile Top 10')}. It does not change the ticket verdicts.</p>
+    ${rows ? `<table><thead><tr><th>Platform</th><th>File</th><th>Score</th><th>Findings</th><th>MobSF report</th></tr></thead><tbody>${rows}</tbody></table>` : ''}
+    ${failed ? `<h4>Not scanned</h4><ul class="reasons">${failed}</ul>` : ''}
+    ${groups || (rows ? '<p class="meta">MobSF reported no high or warning findings.</p>' : '')}</section>`;
+}
+
 function ticketRow(t) {
   const total = Math.max(t.criteria.length, 1) + t.checks.filter(c => !c.criterion).length;
   const done = t.checks.length;
@@ -307,7 +333,7 @@ ${refresh}
   .issues { list-style:none; padding:0; margin:0; }
   .issues li { padding:8px 0; border-top:1px solid var(--line); }
   .sev { font-size:11px; text-transform:uppercase; font-weight:700; margin-right:6px; }
-  .sev.critical, .sev.major { color:var(--bad); } .sev.minor { color:var(--warn); }
+  .sev.critical, .sev.major, .sev.high { color:var(--bad); } .sev.minor, .sev.warning { color:var(--warn); }
   .st { font-size:12px; font-weight:600; margin-right:6px; }
   .st.pass { color:var(--ok); } .st.fail { color:var(--bad); } .st.blocked, .st.none { color:var(--warn); }
   .evidence { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-top:4px; }
@@ -346,7 +372,7 @@ ${refresh}
     <span class="badge ${overall === 'PASS' ? 'ok' : overall === 'FAIL' ? 'bad' : overall === 'BLOCKED' ? 'warn' : 'run'}">${esc(overall)}</span>
     <span class="meta">Updated ${esc(p.updatedAt)}${p.status === 'done' ? '' : ' · refreshes on its own'}</span>
   </header>
-  <nav class="jump"><a href="#summary">Summary</a><a href="#tickets">Tickets</a><a href="#issues">Issues</a><a href="#screenshots">Screenshots</a><a href="#details">Ticket details</a></nav>
+  <nav class="jump"><a href="#summary">Summary</a><a href="#tickets">Tickets</a><a href="#issues">Issues</a><a href="#screenshots">Screenshots</a>${p.security ? '<a href="#security">Security</a>' : ''}<a href="#details">Ticket details</a></nav>
   ${setupSection(p)}
   <section class="counters" aria-label="Totals">
     <div class="counter ok"><b>${c.accepted}</b>✓ Accepted</div>
@@ -363,6 +389,7 @@ ${refresh}
     <tbody>${p.order.map(k => ticketRow(p.tickets[k])).join('')}</tbody></table></section>
   ${issuesSection(p, dir, CATEGORIES)}
   ${gallerySection(p, dir)}
+  ${securitySection(p, dir)}
   <div id="details">${p.order.map(k => ticketDetail(p, p.tickets[k], dir, jiraDraft)).join('')}</div>
   ${recent ? `<section class="card"><h2>Recent activity</h2><ul class="reasons">${recent}</ul></section>` : ''}
   <p class="meta">${p.status === 'done' ? 'Batch finished. This page shows everything in report.md, which is in this folder.' : 'The verdicts are final only when each ticket is finished.'} Nothing is written to Jira from this page.</p>
