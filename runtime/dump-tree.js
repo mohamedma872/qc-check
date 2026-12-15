@@ -29,8 +29,9 @@ Options:
   --all            include elements without a name/text (normally filtered out)
   --grep <text>    only print lines containing the substring (case-insensitive)
   --save [name]    also write the dump to the run's trees/ folder, numbered
-                   in capture order (001-<name>.txt); _unsorted/ when no run
-                   is in progress
+                   in capture order (001-<name>.txt), with the raw page source
+                   beside it (001-<name>.xml, for uat.js locale); _unsorted/
+                   when no run is in progress
   --help           show this help
 
 Requires an active session created by driver.js connect. The Appium host and
@@ -171,7 +172,8 @@ function appiumTarget(session) {
     // eslint-disable-next-line global-require
     const file = require('./runs.js').artifactPath('trees', saveName, 'txt');
     fs.writeFileSync(file, `${lines.join('\n')}\n`);
-    console.log(`OK: tree saved: ${file}`);
+    fs.writeFileSync(file.replace(/\.txt$/, '.xml'), xml);
+    console.log(`OK: tree saved: ${file} (page source: ${file.replace(/\.txt$/, '.xml')})`);
   }
 })().catch(err => {
   console.error('ERROR:', err.message || err);

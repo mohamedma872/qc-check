@@ -105,6 +105,14 @@ function capture(ctx) {
   return { ok: true, detail: v };
 }
 
+function languages(ctx) {
+  // eslint-disable-next-line global-require
+  const l = require('./uat-locale.js').languagesOf({ uat: ctx.uat, cfg: ctx.cfg });
+  const rtl = l.rtl.length ? ` (right to left: ${l.rtl.join(', ')})` : '';
+  if (l.locales.length > 1 && !l.switchHow) return { ok: true, detail: `${l.locales.join(', ')}${rtl}; add languages.switch to say how to change the language in the app` };
+  return { ok: true, detail: `${l.locales.join(', ')}${rtl}${l.locales.length > 1 ? `; switch: ${l.switchHow}` : ''}` };
+}
+
 function mobsf(ctx) {
   const url = (ctx.uat && ctx.uat.security && ctx.uat.security.mobsfUrl) || ctx.env.MOBSF_URL || 'http://127.0.0.1:8000';
   if (!ctx.env.MOBSF_API_KEY) return { ok: false, detail: 'set MOBSF_API_KEY and start MobSF to scan the build files (docs/UAT.md)' };
@@ -135,6 +143,7 @@ const ITEMS = [
   [4, 'adjust-tokens', 'Adjust event token to event name map', 'Analytics owner or mobile team', 'app', 'when Adjust events are checked', field('analytics.adjustTokensFile')],
   [4, 'debug-access', 'Analytics debug view access for a person to confirm results', 'Analytics owner', 'app', 'optional', field('analytics.debugAccess')],
   [5, 'devices', 'Devices or emulators at the oldest supported and latest OS', 'QA or mobile team', 'app', 'required', devices],
+  [5, 'languages', 'The languages the app ships, which read right to left, and how to switch', 'Product owner', 'app', 'required', languages],
   [5, 'critical-journeys', 'The critical journeys to run in every batch', 'Product owner with analytics owner', 'app', 'required', journeys],
   [5, 'contact', 'Who answers questions during the run and approves Jira write-back', 'Delivery lead', 'release', 'required', field('contact')],
 ];

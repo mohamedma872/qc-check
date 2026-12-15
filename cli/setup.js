@@ -935,6 +935,11 @@ async function askUatQuestions(cfg, d, list) {
     androidPackage: await u.askWithDefault('Android package id (blank if you only test iOS)', cur.androidPackage || ''),
     iosBundleId: await u.askWithDefault('iOS bundle id (blank if you only test Android)', cur.iosBundleId || ''),
   };
+  const langs = await u.askWithDefault('Languages the app ships, main one first (for example en,ar)', (cfg.project.locales || ['en']).join(','));
+  const locales = [...new Set(String(langs || 'en').split(/[\s,]+/).map((s) => s.trim()).filter(Boolean))];
+  answers.project.locales = locales.length ? locales : ['en'];
+  answers.project.rtlLocales = answers.project.locales.filter((l) => RTL_LOCALES.includes(l.slice(0, 2)));
+  if (answers.project.rtlLocales.length) u.info(`  right to left: ${answers.project.rtlLocales.join(', ')}. Each ticket is checked in every language.`);
 
   u.heading('Step 2 of 4: devices');
   u.info(uatBuilds().formatDevices(list));

@@ -207,6 +207,10 @@ connected real phones, emulators and simulators, `node qc/uat.js install`
 installs an `.apk` or `.ipa` on them, and `node qc/uat.js builds` proves each
 one runs the UAT build (a run refuses to start otherwise; TestFlight and Play
 test builds are installed by hand and checked the same way).
+When the app ships more than one language, each ticket is also checked in
+every language, and `node qc/uat.js locale` scans each screen for layouts that
+did not mirror in Arabic and other right-to-left languages, untranslated text,
+raw keys, cut-off and overlapping text.
 An optional `node qc/uat.js security --android app.apk --ios app.ipa` sends the
 build files to your own MobSF and adds its findings, grouped by OWASP Mobile
 Top 10 category with the security score, to the report and the dashboard.

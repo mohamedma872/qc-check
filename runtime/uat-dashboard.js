@@ -215,6 +215,23 @@ function issuesSection(p, dir, CATEGORIES) {
     <p class="meta">No evidence, no issue: every issue here links the files that prove it.</p>${body}${gone}</section>`;
 }
 
+function languagesSection(p) {
+  // eslint-disable-next-line global-require
+  const { languageCoverage, cellText } = require('./uat.js');
+  const lc = languageCoverage(p);
+  if (!lc) return '';
+  const head = lc.locales.map(l => `<th>${esc(l)}${lc.rtl.includes(l) ? ' <span class="meta">RTL</span>' : ''}</th>`).join('');
+  const rows = lc.rows.map(r => `<tr><td><a href="#t-${esc(r.key)}">${esc(r.key)}</a></td>${lc.locales.map((l) => {
+    const c = r.cells[l];
+    const cls = c.fail ? 'fail' : c.blocked ? 'blocked' : c.pass ? 'pass' : 'none';
+    return `<td><span class="st ${cls}">${esc(cellText(c))}</span></td>`;
+  }).join('')}<td>${r.issues}</td></tr>`).join('');
+  return `
+  <section class="card" id="languages"><h2>Languages</h2>
+    <p class="meta">Every ticket is checked in each language; ${esc(lc.main)} is the main one. A ticket with no check in a language needs a person.</p>
+    <table><thead><tr><th>Ticket</th>${head}<th>Language issues</th></tr></thead><tbody>${rows}</tbody></table></section>`;
+}
+
 function securitySection(p, dir) {
   const sum = p.security;
   if (!sum || (!(sum.results || []).length && !(sum.errors || []).length)) return '';
@@ -257,10 +274,10 @@ function ticketRow(t) {
 function ticketDetail(p, t, dir, jiraDraft) {
   const crit = t.criteria.map(cr => {
     const checks = t.checks.filter(c => c.criterion === cr.id);
-    const res = checks.length ? checks.map(c => `<span class="st ${esc(c.status)}">${esc(c.id)} ${esc(c.status)}</span>${c.note ? `<div class="meta">${esc(c.note)}</div>` : ''}`).join(' ') : '<span class="st none">no check yet</span>';
+    const res = checks.length ? checks.map(c => `<span class="st ${esc(c.status)}">${esc(c.id)}${c.locale ? ` [${esc(c.locale)}]` : ''} ${esc(c.status)}</span>${c.note ? `<div class="meta">${esc(c.note)}</div>` : ''}`).join(' ') : '<span class="st none">no check yet</span>';
     return `<tr><td>${esc(cr.id)}</td><td>${esc(cr.text)}<div class="meta">from ${esc(cr.source)}</div></td><td>${res}</td><td class="evidence">${evidenceLinks(checks.flatMap(c => c.evidence || []), dir)}</td></tr>`;
   }).join('');
-  const other = t.checks.filter(c => !c.criterion).map(c => `<tr><td>${esc(c.id)}</td><td>${esc(c.title)}<div class="meta">${esc(c.kind)}${c.note ? ` · ${esc(c.note)}` : ''}</div></td><td><span class="st ${esc(c.status)}">${esc(c.status)}</span></td><td class="evidence">${evidenceLinks(c.evidence, dir)}</td></tr>`).join('');
+  const other = t.checks.filter(c => !c.criterion).map(c => `<tr><td>${esc(c.id)}</td><td>${esc(c.title)}<div class="meta">${esc(c.kind)}${c.locale ? ` · ${esc(c.locale)}` : ''}${c.note ? ` · ${esc(c.note)}` : ''}</div></td><td><span class="st ${esc(c.status)}">${esc(c.status)}</span></td><td class="evidence">${evidenceLinks(c.evidence, dir)}</td></tr>`).join('');
   return `
   <details class="card" id="t-${esc(t.key)}">
     <summary><h3>${esc(t.key)} ${esc(t.title)}</h3> ${badge(t)}</summary>
@@ -372,7 +389,7 @@ ${refresh}
     <span class="badge ${overall === 'PASS' ? 'ok' : overall === 'FAIL' ? 'bad' : overall === 'BLOCKED' ? 'warn' : 'run'}">${esc(overall)}</span>
     <span class="meta">Updated ${esc(p.updatedAt)}${p.status === 'done' ? '' : ' · refreshes on its own'}</span>
   </header>
-  <nav class="jump"><a href="#summary">Summary</a><a href="#tickets">Tickets</a><a href="#issues">Issues</a><a href="#screenshots">Screenshots</a>${p.security ? '<a href="#security">Security</a>' : ''}<a href="#details">Ticket details</a></nav>
+  <nav class="jump"><a href="#summary">Summary</a><a href="#tickets">Tickets</a>${p.languages && (p.languages.locales || []).length > 1 ? '<a href="#languages">Languages</a>' : ''}<a href="#issues">Issues</a><a href="#screenshots">Screenshots</a>${p.security ? '<a href="#security">Security</a>' : ''}<a href="#details">Ticket details</a></nav>
   ${setupSection(p)}
   <section class="counters" aria-label="Totals">
     <div class="counter ok"><b>${c.accepted}</b>✓ Accepted</div>
@@ -387,6 +404,7 @@ ${refresh}
   <section class="card" id="tickets"><h2>Tickets</h2>
     <table><thead><tr><th>Ticket</th><th>Title</th><th>App</th><th>Progress</th><th>Issues</th><th>Verdict</th><th>Why</th></tr></thead>
     <tbody>${p.order.map(k => ticketRow(p.tickets[k])).join('')}</tbody></table></section>
+  ${languagesSection(p)}
   ${issuesSection(p, dir, CATEGORIES)}
   ${gallerySection(p, dir)}
   ${securitySection(p, dir)}

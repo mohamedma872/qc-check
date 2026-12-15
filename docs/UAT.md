@@ -207,6 +207,7 @@ release. "Per ticket" means it comes with each batch.
 | Item | Who provides it | How often | Need | Where it goes |
 |---|---|---|---|---|
 | Devices or emulators at the oldest supported and the latest OS | QA or mobile team | Per app | Required | A device profile enabled in `qc.config.json` |
+| The languages the app ships (main one first), which read right to left, how to switch language in the app, and names that stay as they are (brands, payment methods) | Product owner | Per app | Required | `languages.locales`, `languages.rtl`, `languages.switch`, `languages.keepAsIs` (or `project.locales` in `qc.config.json`, which `setup --uat` asks for) |
 | The critical journeys to run in every batch, with their steps | Product owner with analytics owner | Per app | Required | `criticalJourneys` |
 | Who answers questions during the run and approves Jira comments | Delivery lead | Per release | Required | `contact` |
 
@@ -262,6 +263,8 @@ qc-check run uat ABC-101,ABC-102 --env uat --brd docs/BRD.pdf --figma docs/desig
    critical journeys the ticket touches, race condition checks (double taps,
    back during a request, the app going to the background during payment,
    slow or dropped network) and compatibility checks against the store build.
+   When the app has more than one language, it checks the ticket again in
+   each language (see "Languages and right to left" below).
 4. Anything only a person can answer appears under **Needs a person** on the
    dashboard. The dashboard is read-only: get the answer from the contact
    named in `qc.uat.json` and give it to the agent in its terminal. The
@@ -274,6 +277,48 @@ node qc/uat.js serve        # opens on http://127.0.0.1:4780
 ```
 
 Or open `dashboard.html` in the batch folder, which refreshes on its own.
+
+### Languages and right to left
+
+List the app's languages in `qc.uat.json`, the main one first:
+
+```json
+"languages": {
+  "locales": ["en", "ar"],
+  "rtl": ["ar"],
+  "switch": "Profile > Language; the app restarts",
+  "keepAsIs": ["Example Shop", "Apple Pay"]
+}
+```
+
+`rtl` is optional: Arabic, Hebrew, Persian and Urdu are known to read right to
+left. With more than one language, every ticket is checked in each of them,
+and a ticket with no check in a language ends NEEDS HUMAN. In each language
+the agent switches the app's language as `switch` says, walks the ticket's
+screens, takes screenshots and runs a scan on each screen:
+
+```bash
+node qc/uat.js locale trees/014-cart.xml --locale ar --base trees/006-cart.xml
+```
+
+The scan reads the screen's layout (saved by `dump-tree.js --save`) and,
+compared with the same screen in the main language, lists:
+
+- **Not mirrored:** in a right-to-left language, items that stayed on the same
+  side (a back arrow on the left, a button that did not move).
+- **Untranslated:** text with no letters of the language, or the same text as
+  in the main language. Names in `keepAsIs`, numbers and codes are ignored.
+- **Raw keys and placeholders:** `cart.empty_title`, `{name}`, `%s`, `null`.
+- **Cut off and overlapping text:** text ending in an ellipsis, labels on top
+  of each other.
+- **Mixed digits:** 0-9 and Arabic-Indic digits on the same screen.
+
+The scan only points at what to look at. The agent confirms each one on the
+screenshot before recording an issue in the **Language and right to left**
+category, with the screenshot and the scan's JSON as evidence. Dates, prices
+and currency are checked on the screenshots against what the ticket expects.
+The report and the dashboard show a **Languages** table: the checks per ticket
+in each language.
 
 Other useful commands:
 
@@ -388,6 +433,8 @@ required item first, so the agent doesn't stop to ask.
 
 | You see | What to do |
 |---|---|
+| `no check in ar` in a ticket's reasons | The ticket was not checked in that language: run it again in that language, or remove the language from `languages.locales` if the app doesn't ship it |
+| `is not an Appium page source` | Pass the `.xml` that `dump-tree.js --save` writes next to the `.txt` |
 | `set MOBSF_API_KEY` | Export the key your MobSF was started with (section 5) |
 | `could not reach MobSF` | Start MobSF (`docker start mobsf`), or check `security.mobsfUrl` or `--server` |
 | `MobSF refused the API key` | The key in `MOBSF_API_KEY` is not the one MobSF was started with |

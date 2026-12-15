@@ -156,6 +156,34 @@ analytics owner to confirm in the debug view.
   backend, and an upgrade from the store build to the UAT build with data in
   place (cart, login, settings): `--kind compat`, issues in `compatibility`.
 
+## 4b. Languages and right to left
+
+`node qc/uat.js status` and the prereqs show the batch languages (from
+`languages` in `qc.uat.json`, else `project.locales`); the first is the main
+one. With more than one, each ticket needs at least one check in every
+language, or it ends NEEDS HUMAN. Keep it cheap: run the full ticket in the
+main language, then in each other language walk the ticket's screens once:
+
+1. Switch the language as `languages.switch` says. A right-to-left language
+   often needs an app restart; that restart is not a bug.
+2. On each screen of the ticket: screenshot, `node qc/dump-tree.js --save
+   <screen>-<locale>` (it keeps the page source as `.xml`), then
+   `node qc/uat.js locale trees/<n>-<screen>-<locale>.xml --locale <locale>
+   --base <the same screen's .xml in the main language>`. Read only the summary
+   it prints.
+3. Look at the screenshot for every item the scan lists, and for what it
+   can't see: text alignment, icons that should point the other way (arrows,
+   progress), dates, prices and currency.
+4. Record `node qc/uat.js check <KEY> <ID>-<locale> pass|fail --criterion <ID>
+   --locale <locale> --evidence <screenshot>,locale/<screen>-<locale>.json`, or
+   a `--kind locale` check for the screen walk. Confirmed problems are issues
+   in the `localization` category: `major` when a right-to-left screen did not
+   mirror or text is missing, cut off or a raw key; `minor` for a stray
+   untranslated word or mixed digits.
+
+Scan findings are candidates, not issues: no screenshot, no issue. Names in
+`languages.keepAsIs` stay as they are.
+
 ## 5. Issues and people
 
 ```

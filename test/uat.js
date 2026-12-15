@@ -660,6 +660,89 @@ test('uat.js security scans the build with MobSF and adds it to the batch report
   assert.strictEqual(after.results[0].score, 48, 'a failed rescan keeps the last good scan');
 });
 
+const localeScan = require('../runtime/uat-locale.js');
+
+function androidXml(nodes) {
+  const body = nodes.map(([id, text, b, desc]) => `<node index="0" text="${text}" resource-id="${id}" class="android.widget.TextView" content-desc="${desc || ''}" clickable="true" enabled="true" bounds="${b}" displayed="true" />`).join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?><hierarchy index="0" class="hierarchy" rotation="0" width="1080" height="2400">\n<node class="android.widget.FrameLayout" text="" resource-id="" bounds="[0,0][1080,2400]">\n${body}\n</node></hierarchy>`;
+}
+const CART_EN = androidXml([
+  ['com.example.shop:id/nav_back', '', '[0,50][100,150]', 'Navigate up'],
+  ['com.example.shop:id/title', 'Cart', '[120,50][400,150]'],
+  ['com.example.shop:id/checkout', 'Checkout', '[800,2000][1080,2100]'],
+]);
+const CART_AR = androidXml([
+  ['com.example.shop:id/nav_back', '', '[980,50][1080,150]', 'رجوع'],
+  ['com.example.shop:id/title', 'السلة', '[680,50][960,150]'],
+  ['com.example.shop:id/checkout', 'Checkout', '[800,2000][1080,2100]'],
+  ['com.example.shop:id/empty', 'cart.empty_title', '[100,400][900,500]'],
+  ['com.example.shop:id/hello', 'مرحبا {name}', '[100,520][900,600]'],
+  ['com.example.shop:id/promo', 'توصيل مجاني لطلبات فوق…', '[100,620][900,700]'],
+  ['com.example.shop:id/price', 'السعر ١٢٠ ريال', '[100,720][700,800]'],
+  ['com.example.shop:id/old', 'كان 150 ريال', '[400,740][1000,820]'],
+  ['com.example.shop:id/brand', 'Example Shop', '[100,900][500,960]'],
+]);
+
+test('the language scan finds untranslated text, raw keys, cut-off text and a layout that did not mirror', () => {
+  const r = localeScan.check({ xml: CART_AR, baseXml: CART_EN, locale: 'ar', keepAsIs: ['Example Shop'], screen: 'cart' });
+  const rules = (rule) => r.findings.filter(f => f.rule === rule);
+  assert.strictEqual(r.rtl, true);
+  assert.deepStrictEqual(r.mirroring, { compared: 3, mirrored: 2, notMirrored: 1 });
+  assert.strictEqual(rules('not-mirrored')[0].id, 'com.example.shop:id/checkout');
+  assert.deepStrictEqual(rules('untranslated').map(f => f.text), ['Checkout'], 'Arabic text, numbers and brand names are fine');
+  assert.strictEqual(rules('raw-key')[0].text, 'cart.empty_title');
+  assert.strictEqual(rules('placeholder')[0].text, 'مرحبا {name}');
+  assert.strictEqual(rules('cut-off').length, 1);
+  assert.strictEqual(rules('overlap').length, 1);
+  assert.strictEqual(rules('mixed-digits').length, 1);
+  // The main language on its own: nothing to flag.
+  assert.deepStrictEqual(localeScan.check({ xml: CART_EN, locale: 'en' }).findings, []);
+  // Right to left without the main-language screen: a back button on the left is flagged.
+  const alone = localeScan.check({ xml: CART_EN.replace('Navigate up', 'Back'), locale: 'ar' });
+  assert.ok(alone.findings.some(f => f.rule === 'not-mirrored'));
+  const ios = localeScan.parseTree('<XCUIElementTypeApplication name="Shop" x="0" y="0" width="390" height="844"><XCUIElementTypeStaticText name="cart_title" label="Cart" x="20" y="60" width="120" height="30" visible="true"/></XCUIElementTypeApplication>');
+  assert.strictEqual(ios.width, 390);
+  assert.deepStrictEqual(ios.elements.find(e => e.type === 'StaticText'), { type: 'StaticText', id: 'cart_title', text: 'Cart', box: [20, 60, 140, 90] });
+  assert.deepStrictEqual(localeScan.languagesOf({ uat: {}, cfg: { project: { locales: ['en', 'ar'], rtlLocales: [] } } }).rtl, ['ar']);
+});
+
+test('a batch with two languages needs a check in each one, and reports them per ticket', () => {
+  const { host, batch } = makeHost();
+  fs.writeFileSync(path.join(host, 'qc.uat.json'), JSON.stringify({ languages: { locales: ['en', 'ar'], switch: 'Profile > Language', keepAsIs: ['Example Shop'] } }));
+  cli(host, batch, 'init', 'ABC-101');
+  assert.deepStrictEqual(progress(batch).languages.locales, ['en', 'ar']);
+  assert.deepStrictEqual(progress(batch).languages.rtl, ['ar']);
+  cli(host, batch, 'criterion', 'ABC-101', 'AC1', '--text', 'Cart shows the total', '--source', 'story');
+  assert.strictEqual(cli(host, batch, 'check', 'ABC-101', 'C1', 'pass', '--criterion', 'AC1', '--evidence', 'screenshots/001-cart.png').status, 0);
+  assert.match(cli(host, batch, 'check', 'ABC-101', 'L1', 'pass', '--kind', 'locale', '--locale', 'fr', '--evidence', 'screenshots/002-pay.png').out, /batch languages: en, ar/);
+  assert.match(cli(host, batch, 'check', 'ABC-101', 'L1', 'pass', '--kind', 'locale', '--evidence', 'screenshots/002-pay.png').out, /needs --locale/);
+  const first = cli(host, batch, 'finish', 'ABC-101');
+  assert.match(first.out, /NEEDS HUMAN/);
+  assert.match(progress(batch).tickets['ABC-101'].reasons.join(';'), /no check in ar \(right to left\)/);
+
+  fs.mkdirSync(path.join(batch, 'trees'), { recursive: true });
+  fs.writeFileSync(path.join(batch, 'trees', '003-cart.xml'), CART_AR);
+  fs.writeFileSync(path.join(batch, 'trees', '002-cart.xml'), CART_EN);
+  const scan = cli(host, batch, 'locale', 'trees/003-cart.xml', '--locale', 'ar', '--base', 'trees/002-cart.xml', '--name', 'cart');
+  assert.strictEqual(scan.status, 0, scan.out);
+  assert.match(scan.out, /mirroring: 2 of 3/);
+  assert.ok(fs.existsSync(path.join(batch, 'locale', 'cart-ar.json')));
+  assert.strictEqual(cli(host, batch, 'check', 'ABC-101', 'C1-ar', 'pass', '--criterion', 'AC1', '--locale', 'ar', '--evidence', 'screenshots/002-pay.png,locale/cart-ar.json').status, 0);
+  assert.match(cli(host, batch, 'finish', 'ABC-101').out, /^ACCEPT/);
+  const p = progress(batch);
+  const { markdown, json } = uat.buildReport(batch, p);
+  assert.match(markdown, /## Languages[\s\S]*\| Ticket \| en \| ar \(RTL\) \| Language issues \|[\s\S]*\| ABC-101 \| 1 pass \| 1 pass \| 0 \|/);
+  assert.match(markdown, /C1-ar \[ar\] pass/);
+  assert.strictEqual(json.languages.rtl[0], 'ar');
+  assert.match(fs.readFileSync(path.join(batch, 'dashboard.html'), 'utf8'), /id="languages"/);
+  cli(host, batch, 'report');
+  assert.deepStrictEqual(gate.evaluateUat(batch), []);
+  // The gate holds the agent to the same rule.
+  p.tickets['ABC-101'].checks = p.tickets['ABC-101'].checks.filter(c => c.locale !== 'ar');
+  fs.writeFileSync(path.join(batch, 'progress.json'), JSON.stringify(p));
+  assert.ok(gate.evaluateUat(batch).some(e => /evidence gives NEEDS HUMAN/.test(e)));
+});
+
 (async () => {
   for (const t of pending) await t();
   console.log(`\n${passed} uat test(s) passed`);
