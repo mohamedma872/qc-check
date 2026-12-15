@@ -89,6 +89,11 @@ node qc/uat.js qa ABC-101 "<QA sub-task status>"
 node qc/uat.js criterion ABC-101 AC1 --text "<criterion>" --source parent
 ```
 
+`node qc/uat.js criteria ABC-101 --from <batch>/tickets/ABC-101.md` records the
+plain list and Given/When/Then criteria for you (`--dry-run` to only print
+them). Read the rest of the ticket yourself: prose, comments and the BRD can
+hold criteria it leaves out.
+
 Sources are `story`, `parent`, `field`, `comment`, `brd` or `figma`. Never
 derive a criterion from the code or the implementation. A ticket with no
 criteria ends NEEDS HUMAN, and you add a `need` asking the product owner for

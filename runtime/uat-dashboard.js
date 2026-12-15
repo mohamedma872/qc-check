@@ -290,7 +290,7 @@ function ticketDetail(p, t, dir, jiraDraft) {
   </details>`;
 }
 
-function render(p, { dir = null, live = false } = {}) {
+function render(p, { dir = null, live = false, record = false } = {}) {
   // eslint-disable-next-line global-require
   const { counts, overallOf, CATEGORIES, jiraDraft } = require('./uat.js');
   const c = counts(p);
@@ -389,7 +389,7 @@ ${refresh}
     <span class="badge ${overall === 'PASS' ? 'ok' : overall === 'FAIL' ? 'bad' : overall === 'BLOCKED' ? 'warn' : 'run'}">${esc(overall)}</span>
     <span class="meta">Updated ${esc(p.updatedAt)}${p.status === 'done' ? '' : ' · refreshes on its own'}</span>
   </header>
-  <nav class="jump"><a href="#summary">Summary</a><a href="#tickets">Tickets</a>${p.languages && (p.languages.locales || []).length > 1 ? '<a href="#languages">Languages</a>' : ''}<a href="#issues">Issues</a><a href="#screenshots">Screenshots</a>${p.security ? '<a href="#security">Security</a>' : ''}<a href="#details">Ticket details</a></nav>
+  <nav class="jump">${record && live ? '<a href="/record"><strong>Record a result</strong></a>' : ''}<a href="#summary">Summary</a><a href="#tickets">Tickets</a>${p.languages && (p.languages.locales || []).length > 1 ? '<a href="#languages">Languages</a>' : ''}<a href="#issues">Issues</a><a href="#screenshots">Screenshots</a>${p.security ? '<a href="#security">Security</a>' : ''}<a href="#details">Ticket details</a></nav>
   ${setupSection(p)}
   <section class="counters" aria-label="Totals">
     <div class="counter ok"><b>${c.accepted}</b>✓ Accepted</div>

@@ -223,7 +223,10 @@ counters, tickets with progress, what needs a person, what is running now, and
 issues grouped by category with their evidence. The rule is **no evidence, no
 issue**. The final `report.md` groups issues by category, and Jira comments
 are only drafted: `uat.js publish <KEY> --yes` posts one after a person
-approves it. People running a batch start with the [UAT setup and run guide](docs/UAT.md): what to install, what each team provides and who owns it, and how to run and publish. The agent follows the [UAT workflow](skill/references/uat.md).
+approves it. With no AI, `node qc/uat.js criteria <KEY> --jira` reads the
+criteria from Jira and `node qc/uat.js serve --record` gives testers a form to
+record results and screenshots; `sh qc/uat-trial.sh <KEY>` walks a first run on
+a real phone ([docs/UAT-TRIAL.md](docs/UAT-TRIAL.md)). People running a batch start with the [UAT setup and run guide](docs/UAT.md): what to install, what each team provides and who owns it, and how to run and publish. The agent follows the [UAT workflow](skill/references/uat.md).
 
 ## Why this exists
 

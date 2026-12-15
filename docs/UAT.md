@@ -327,6 +327,34 @@ node qc/uat.js status       # a few lines: counts and each ticket's state
 node qc/uat.js report       # write the report again
 ```
 
+### Without AI: criteria from Jira and the tester form
+
+A batch can run with no AI at all (`"agent": { "kind": "none" }` in
+`qc.config.json`). Two commands cover the parts the agent usually does:
+
+```bash
+node qc/uat.js criteria ABC-101 --jira            # read the criteria from Jira
+node qc/uat.js criteria ABC-101 --from ticket.md  # or from a saved ticket
+node qc/uat.js serve --record                     # dashboard plus a tester form
+```
+
+`criteria` reads the ticket and its parent story, read-only, and keeps:
+every item of a criteria field, the list under an "Acceptance criteria"
+heading in a description, and every Given/When/Then scenario. Prose,
+comments, links and attachments are left for a person to read. Add
+`--dry-run` to see the list without saving it, and `--replace` to drop
+criteria an earlier import added. Criteria a person added are always kept.
+
+`serve --record` adds **Record a result** to the dashboard
+(`http://127.0.0.1:4780/record`). A tester picks a ticket, adds a missing
+criterion, records a pass, fail or blocked check with the language and its
+screenshots or video, logs an issue, then presses **Finish** and **Report**.
+The form only answers on this computer, with the key in its address, and it
+refuses a fail or an issue without evidence, as every run does.
+
+For a first run on a real phone, `sh qc/uat-trial.sh ABC-101 --apk app.apk`
+walks through all of it. See [the first phone run](UAT-TRIAL.md).
+
 ## 5. Results
 
 Everything for a batch is in one folder:
