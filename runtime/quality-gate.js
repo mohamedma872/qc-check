@@ -23,7 +23,7 @@ function evaluateUat(root) {
     const t = p.tickets[key];
     if (!t) { errors.push('UAT ticket missing from progress: ' + key); continue; }
     if (t.status !== 'done' || !t.verdict) { errors.push('UAT ticket not finished: ' + key); continue; }
-    const again = uat.computeVerdict(t, { dir: root, needs: p.needs || [] });
+    const again = uat.computeVerdict(t, { dir: root, needs: p.needs || [], languages: p.languages || null });
     if (again.verdict !== t.verdict) errors.push(`UAT verdict of ${key} is ${t.verdict} but the evidence gives ${again.verdict}`);
     for (const c of t.checks || []) if (c.status !== 'blocked' && !exists(c.evidence)) errors.push(`UAT check ${key} ${c.id} has no evidence on disk`);
     for (const i of t.issues || []) if (!exists(i.evidence)) errors.push(`UAT issue ${key} ${i.id} has no evidence on disk`);

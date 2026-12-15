@@ -27,13 +27,30 @@ const HELP = `uat.js - UAT acceptance batches: progress, verdicts, dashboard, re
 
 Usage
   uat.js prereqs [--tickets A,B]          what must be provided before a run, and what is missing
+  uat.js devices [--save] [--android <id>] [--ios <id>]
+                                          connected phones, emulators and simulators; --save
+                                          writes them into qc.config.json
+  uat.js install [--android <file.apk>] [--ios <file.ipa|file.app>] [--device <id>]
+                                          install a build file on the connected devices, then
+                                          check the version (builds)
+  uat.js builds [--json]                  does every connected device run the build named in
+                                          qc.uat.json? Saved as builds.json in the batch folder
+  uat.js locale <tree.xml> --locale <code> [--base <tree.xml>] [--name <screen>]
+                                          language and right-to-left scan of one screen's page
+                                          source (dump-tree.js --save writes it); --base is the
+                                          same screen in the main language. Saved in locale/
+  uat.js security [--android <file.apk>] [--ios <file.ipa>] [--server <url>] [--fail-on high|warning]
+                                          optional MobSF scan of the build files, grouped by
+                                          OWASP category; key from MOBSF_API_KEY. Saved in the
+                                          batch folder (security/) and shown in the report
   uat.js init <A,B,...>                   start (or resume) the batch for these tickets
   uat.js start <KEY> [--title <t>] [--app <name>]
   uat.js qa <KEY> <status>                the QA sub-task status as Jira shows it
   uat.js criterion <KEY> <ID> --text <t> --source story|parent|field|comment|brd|figma
   uat.js check <KEY> <ID> pass|fail|blocked --kind <kind> --title <t>
         [--criterion <ID>] [--evidence <file,file>] [--note <t>]
-        kinds: ${'criterion, funnel, journey, race, compat, regression'}
+        [--locale <code>]   the language the app was in (default: the main language)
+        kinds: ${'criterion, funnel, journey, race, compat, regression, locale'}
   uat.js issue <KEY> --title <t> --category <c> --severity critical|major|minor
         --evidence <file,file> [--check <ID>] [--expected <t>] [--actual <t>] [--steps <t>]
   uat.js need <KEY> --note <what a person must do>     |  uat.js need --resolve <n>
@@ -51,7 +68,7 @@ Options
 Evidence paths may be absolute, relative to the repository or relative to the
 batch folder, and must point to files inside the batch folder.`;
 
-const CHECK_KINDS = ['criterion', 'funnel', 'journey', 'race', 'compat', 'regression'];
+const CHECK_KINDS = ['criterion', 'funnel', 'journey', 'race', 'compat', 'regression', 'locale'];
 const CHECK_STATUS = ['pass', 'fail', 'blocked'];
 const SEVERITIES = ['critical', 'major', 'minor'];
 const CRITERION_SOURCES = ['story', 'parent', 'field', 'comment', 'brd', 'figma'];
@@ -67,6 +84,7 @@ const CATEGORIES = {
   backend: 'Backend or API',
   data: 'Data and content',
   accessibility: 'Accessibility',
+  localization: 'Language and right to left',
 };
 const VERDICTS = { ACCEPT: 'ACCEPT', REJECT: 'REJECT', NEEDS_HUMAN: 'NEEDS HUMAN' };
 const QA_DONE = /^(done|closed|resolved|passed|qa passed|accepted|complete|completed)$/i;
@@ -150,7 +168,7 @@ function evidenceExists(dir, list) {
 
 // REJECT beats NEEDS HUMAN beats ACCEPT. Every reason is kept, so the report
 // says why, not only what.
-function computeVerdict(t, { dir, needs = [] } = {}) {
+function computeVerdict(t, { dir, needs = [], languages = null } = {}) {
   const reject = [];
   const human = [];
   const usable = c => (c.status === 'blocked' ? true : evidenceExists(dir, c.evidence));
@@ -168,6 +186,13 @@ function computeVerdict(t, { dir, needs = [] } = {}) {
     const passed = t.checks.some(c => c.criterion === cr.id && c.status === 'pass' && evidenceExists(dir, c.evidence));
     const tried = t.checks.some(c => c.criterion === cr.id);
     if (!passed && !tried) human.push(`criterion ${cr.id} has no check`);
+  }
+  // Every language of the batch needs at least one check on the ticket.
+  const locales = languages && Array.isArray(languages.locales) ? languages.locales : [];
+  if (locales.length > 1) {
+    for (const l of locales) {
+      if (!t.checks.some(c => (c.locale || locales[0]) === l)) human.push(`no check in ${l}${(languages.rtl || []).includes(l) ? ' (right to left)' : ''}`);
+    }
   }
   if (t.qaStatus && !QA_DONE.test(String(t.qaStatus).trim())) human.push(`the QA sub-task is "${t.qaStatus}", not done`);
   for (const n of needs) if (n.ticket === t.key && !n.resolved) human.push(`waiting on a person: ${n.note}`);
@@ -197,6 +222,28 @@ function counts(p) {
 }
 
 // ------------------------------------------------------------------ report
+
+// Checks per ticket per language, when the batch has more than one.
+function languageCoverage(p) {
+  const l = p.languages;
+  if (!l || !Array.isArray(l.locales) || l.locales.length < 2) return null;
+  const main = l.locales[0];
+  const rows = p.order.map((k) => {
+    const t = p.tickets[k];
+    const cells = {};
+    for (const loc of l.locales) {
+      const list = t.checks.filter(c => (c.locale || main) === loc);
+      cells[loc] = { pass: list.filter(c => c.status === 'pass').length, fail: list.filter(c => c.status === 'fail').length, blocked: list.filter(c => c.status === 'blocked').length };
+    }
+    return { key: k, cells, issues: t.issues.filter(i => i.category === 'localization').length };
+  });
+  return { locales: l.locales, rtl: l.rtl || [], main, rows };
+}
+
+function cellText(c) {
+  const parts = [c.pass && `${c.pass} pass`, c.fail && `${c.fail} fail`, c.blocked && `${c.blocked} blocked`].filter(Boolean);
+  return parts.length ? parts.join(', ') : 'no check';
+}
 
 function md(s) {
   return String(s == null ? '' : s).replace(/\|/g, '\\|').replace(/\n/g, ' ');
@@ -230,6 +277,8 @@ function buildReport(dir, p) {
     issuesByCategory: Object.fromEntries(Object.entries(groups).map(([k, v]) => [k, v])),
     droppedForNoEvidence: dropped,
     needs: p.needs.filter(n => !n.resolved),
+    security: securityOf(dir, p),
+    languages: languageCoverage(p),
   };
 
   const out = [];
@@ -239,6 +288,13 @@ function buildReport(dir, p) {
   out.push(`${c.accepted} accepted, ${c.rejected} rejected, ${c.needsHuman} need a person${c.running + c.queued ? `, ${c.running + c.queued} not finished` : ''}.`, '');
   out.push('## Verdicts', '', '| Ticket | Title | Verdict | Why |', '|---|---|---|---|');
   for (const t of json.tickets) out.push(`| ${t.key} | ${md(t.title)} | ${t.verdict} | ${md((t.reasons || []).join('; '))} |`);
+  if (json.languages) {
+    const lc = json.languages;
+    const head = lc.locales.map(l => `${l}${lc.rtl.includes(l) ? ' (RTL)' : ''}`);
+    out.push('', '## Languages', '', `Every ticket is checked in each language; ${lc.main} is the main one.`, '');
+    out.push(`| Ticket | ${head.join(' | ')} | Language issues |`, `|---|${head.map(() => '---|').join('')}---|`);
+    for (const r of lc.rows) out.push(`| ${r.key} | ${lc.locales.map(l => cellText(r.cells[l])).join(' | ')} | ${r.issues} |`);
+  }
   out.push('', '## Issues by category', '');
   if (!issues.length) out.push('No issues with evidence were found.', '');
   for (const [cat, list] of Object.entries(groups)) {
@@ -249,6 +305,7 @@ function buildReport(dir, p) {
     }
     out.push('');
   }
+  if (json.security) out.push(...securityMarkdown(json.security));
   const open = p.needs.filter(n => !n.resolved);
   if (open.length) {
     out.push('## Needs a person', '');
@@ -264,7 +321,7 @@ function buildReport(dir, p) {
       out.push('| Criterion | Source | Result | Evidence |', '|---|---|---|---|');
       for (const cr of t.criteria) {
         const list = t.checks.filter(ch => ch.criterion === cr.id);
-        const result = list.length ? list.map(ch => `${ch.id} ${ch.status}`).join(', ') : 'no check';
+        const result = list.length ? list.map(ch => `${ch.id}${ch.locale ? ` [${ch.locale}]` : ''} ${ch.status}`).join(', ') : 'no check';
         out.push(`| ${cr.id} ${md(cr.text)} | ${cr.source} | ${result} | ${links(list.flatMap(ch => ch.evidence || []))} |`);
       }
       out.push('');
@@ -272,7 +329,7 @@ function buildReport(dir, p) {
     const other = t.checks.filter(ch => !ch.criterion);
     if (other.length) {
       out.push('| Check | Kind | Result | Evidence |', '|---|---|---|---|');
-      for (const ch of other) out.push(`| ${ch.id} ${md(ch.title)} | ${ch.kind} | ${ch.status}${ch.note ? `: ${md(ch.note)}` : ''} | ${links(ch.evidence)} |`);
+      for (const ch of other) out.push(`| ${ch.id} ${md(ch.title)} | ${ch.kind}${ch.locale ? ` [${ch.locale}]` : ''} | ${ch.status}${ch.note ? `: ${md(ch.note)}` : ''} | ${links(ch.evidence)} |`);
       out.push('');
     }
   }
@@ -282,6 +339,38 @@ function buildReport(dir, p) {
     out.push('');
   }
   return { markdown: `${out.join('\n')}\n`, json };
+}
+
+// The MobSF scan, keeping only results whose report is still on disk.
+function securityOf(dir, p) {
+  if (!p.security) return null;
+  const results = (p.security.results || []).filter(r => evidenceExists(dir, (r.evidence || []).slice(0, 1)));
+  return { ...p.security, results };
+}
+
+function securityMarkdown(sec) {
+  // eslint-disable-next-line global-require
+  const { byOwasp } = require('./uat-security.js');
+  const out = ['## Security (MobSF)', '', `MobSF static scan at ${sec.checkedAt}, grouped by ${sec.owaspList || 'OWASP Mobile Top 10'}. It does not change the ticket verdicts.`, ''];
+  if (sec.results.length) {
+    out.push('| Platform | File | Score | High | Warning | MobSF report |', '|---|---|---|---|---|---|');
+    for (const r of sec.results) {
+      const app = [r.app.name, r.app.version && `version ${r.app.version}`, r.app.build && `build ${r.app.build}`].filter(Boolean).join(', ');
+      out.push(`| ${r.platform} | ${md(r.file)}${app ? ` (${md(app)})` : ''} | ${r.score == null ? '?' : r.score}/100 | ${r.counts.high} | ${r.counts.warning} | ${links(r.evidence)} |`);
+    }
+    out.push('');
+  }
+  for (const e of sec.errors || []) out.push(`- Not scanned: ${e.platform} ${e.file}: ${e.error}`);
+  if ((sec.errors || []).length) out.push('');
+  for (const g of byOwasp(sec.results)) {
+    out.push(`### ${g.label} (${g.findings.length})`, '');
+    for (const f of g.findings) {
+      const meta = [f.section, f.mapped && 'OWASP mapped from the section', f.masvs, f.cwe].filter(Boolean).join(', ');
+      out.push(`- **${f.severity}** ${f.platform}: ${f.title} (${meta})`);
+    }
+    out.push('');
+  }
+  return out;
 }
 
 function jiraDraft(p, t) {
@@ -312,6 +401,7 @@ const TYPES = {
   '.html': 'text/html; charset=utf-8', '.json': 'application/json', '.md': 'text/plain; charset=utf-8',
   '.txt': 'text/plain; charset=utf-8', '.log': 'text/plain; charset=utf-8', '.xml': 'text/plain; charset=utf-8',
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.mp4': 'video/mp4', '.webm': 'video/webm',
+  '.pdf': 'application/pdf',
 };
 
 function createServer(dir) {
@@ -395,6 +485,13 @@ function cmdInit(args) {
     if (!p.tickets[k]) { p.tickets[k] = newTicket(k); p.order.push(k); }
   }
   p.prereqs = pre;
+  {
+    const cfg = loadCfg();
+    // eslint-disable-next-line global-require
+    const uatData = require('./uat-prereqs.js').readUat(cfg.repoRoot || process.cwd()).data || {};
+    // eslint-disable-next-line global-require
+    p.languages = require('./uat-locale.js').languagesOf({ uat: uatData, cfg });
+  }
   save(dir, p, `batch ready with ${p.order.length} ticket(s)`);
   out(`${pre.ready ? 'OK' : 'NOT READY'}: batch ${p.batch}, ${p.order.length} ticket(s), ${dir}`);
   if (!pre.ready) {
@@ -405,10 +502,150 @@ function cmdInit(args) {
   return 0;
 }
 
-function main(argv) {
+function cmdBuilds(cmd, args, deps) {
+  // eslint-disable-next-line global-require
+  const B = require('./uat-builds.js');
+  const exec = deps.exec || B.defaultExec;
+  const list = B.listDevices({ exec, platform: deps.platform || process.platform });
+  const cfg = deps.cfg || loadCfg();
+  if (cmd === 'devices') {
+    if (args.json) out(JSON.stringify(list, null, 2));
+    else out(B.formatDevices(list));
+    if (args.save !== true) return 0;
+    if (!cfg.configPath) throw new Error('no qc.config.json here: run qc-check setup --uat first');
+    const pick = B.chooseDevices(list, { android: str(args.android), ios: str(args.ios) });
+    for (const pr of pick.problems) out(`WARN: ${pr}`);
+    if (!Object.keys(pick.chosen).length) { out('NOT SAVED: no device to save'); return 1; }
+    for (const line of B.saveDevices(cfg.configPath, pick.chosen)) out(`OK: saved ${line}`);
+    if (pick.chosen.ios && pick.chosen.ios.kind === 'device') {
+      out('NOTE: a real iPhone needs your Apple team id in devices.ios.teamId to sign the test driver (WebDriverAgent)');
+    }
+    return pick.problems.length ? 1 : 0;
+  }
+  let installs = [];
+  if (cmd === 'install') {
+    const files = { android: str(args.android), ios: str(args.ios) };
+    if (!files.android && !files.ios) throw new Error('install needs --android <file.apk> and/or --ios <file.ipa|file.app>');
+    installs = B.installBuild({ files, list, only: str(args.device), exec });
+    for (const r of installs) out(`${r.ok ? 'OK:' : 'FAILED:'} ${r.platform}${r.device ? ` ${r.device}` : ''}: ${r.why}`);
+  }
+  // eslint-disable-next-line global-require
+  const uat = deps.uat || require('./uat-prereqs.js').readUat(cfg.repoRoot || process.cwd()).data || {};
+  const result = B.checkBuilds({ cfg, uat, list, exec });
+  result.installs = installs;
+  if (args.json) out(JSON.stringify(result, null, 2));
+  else out(B.formatBuilds(result));
+  const targets = [path.join(cfg.repoRoot || process.cwd(), (cfg.project && cfg.project.reportsDir) || 'qc-reports')];
+  try {
+    // eslint-disable-next-line global-require
+    const run = deps.runDir ? { dir: deps.runDir } : require('./runs.js').currentRun();
+    if (run && run.dir) targets.push(run.dir);
+  } catch (_) { /* no batch running */ }
+  for (const d of targets) {
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, 'builds.json'), `${JSON.stringify(result, null, 2)}\n`);
+  }
+  if (installs.some(r => !r.ok)) return 1;
+  return result.ok ? 0 : 4;
+}
+
+// Optional MobSF scan. Async: main returns its promise.
+async function cmdSecurity(args, deps) {
+  // eslint-disable-next-line global-require
+  const S = require('./uat-security.js');
+  const env = deps.env || process.env;
+  const cfg = deps.cfg || loadCfg();
+  const root = cfg.repoRoot || process.cwd();
+  // eslint-disable-next-line global-require
+  const uat = deps.uat || require('./uat-prereqs.js').readUat(root).data || {};
+  const files = {};
+  for (const k of ['android', 'ios']) if (str(args[k])) files[k] = path.resolve(str(args[k]));
+  const failOn = str(args['fail-on']);
+  if (failOn && failOn !== 'high' && failOn !== 'warning') throw new Error('--fail-on takes high or warning');
+  const server = S.resolveServer({ flag: str(args.server), uat, env });
+  let dir = null;
+  let p = null;
+  try {
+    dir = deps.runDir || batchDir(args);
+    p = load(dir);
+  } catch (_) {
+    if (typeof args.dir === 'string') throw new Error(`no UAT batch in ${path.resolve(args.dir)}`);
+    dir = null;
+  }
+  const outDir = dir || path.join(root, (cfg.project && cfg.project.reportsDir) || 'qc-reports');
+  const summary = await S.scan({
+    files, server, apiKey: env.MOBSF_API_KEY, outDir, request: deps.request, log: s => out(s),
+    rel: f => path.relative(outDir, f).split(path.sep).join('/'),
+  });
+  out('');
+  out(S.format(summary));
+  out('');
+  out(`Saved in ${path.join(outDir, 'security')}`);
+  if (p) {
+    // A platform that failed this time keeps its last good scan.
+    const fresh = new Set(summary.results.map(r => r.platform));
+    const kept = ((p.security && p.security.results) || []).filter(r => !fresh.has(r.platform));
+    p.security = { ...summary, results: [...summary.results, ...kept] };
+    const t = summary.results.reduce((a, r) => ({ high: a.high + r.counts.high, warning: a.warning + r.counts.warning }), { high: 0, warning: 0 });
+    save(dir, p, `security scan: ${t.high} high, ${t.warning} warning${summary.errors.length ? `, ${summary.errors.length} not scanned` : ''}`);
+    if (fs.existsSync(path.join(dir, 'report.md'))) writeReport(dir, p);
+  } else {
+    out('NOTE: no UAT batch is running, so the scan is not in a batch report. Run it again after uat.js init to add it.');
+  }
+  if (summary.errors.length) return 1;
+  if (failOn) {
+    const hit = summary.results.some(r => r.counts.high > 0 || (failOn === 'warning' && r.counts.warning > 0));
+    if (hit) return 4;
+  }
+  return 0;
+}
+
+// Language and right-to-left scan of one screen. Candidates only: the agent
+// looks at the screenshot before it records an issue.
+function cmdLocale(args, deps) {
+  // eslint-disable-next-line global-require
+  const L = require('./uat-locale.js');
+  const file = str(args._[1]);
+  const locale = str(args.locale);
+  if (!file || !locale) throw new Error('locale needs the page source and --locale: uat.js locale trees/003-cart.xml --locale ar --base trees/002-cart.xml');
+  let dir = null;
+  let p = null;
+  try {
+    dir = deps.runDir || batchDir(args);
+    p = load(dir);
+  } catch (_) {
+    if (typeof args.dir === 'string') throw new Error(`no UAT batch in ${path.resolve(args.dir)}`);
+    dir = null;
+  }
+  const cfg = deps.cfg || loadCfg();
+  const root = cfg.repoRoot || process.cwd();
+  const resolve = (f) => (path.isAbsolute(f) || !dir || fs.existsSync(path.resolve(f)) ? path.resolve(f) : path.join(dir, f));
+  // eslint-disable-next-line global-require
+  const uatData = deps.uat || require('./uat-prereqs.js').readUat(root).data || {};
+  const langs = (p && p.languages) || L.languagesOf({ uat: uatData, cfg });
+  if (langs.locales.length && !langs.locales.includes(locale)) out(`WARN: ${locale} is not one of the batch languages (${langs.locales.join(', ')})`);
+  const name = (str(args.name) || path.basename(file).replace(/\.xml$/i, '')).replace(/[^\w.-]+/g, '-');
+  const result = L.check({
+    xml: L.readXml(resolve(file)),
+    baseXml: str(args.base) ? L.readXml(resolve(str(args.base))) : null,
+    locale, keepAsIs: langs.keepAsIs, screen: name,
+  });
+  const outDir = path.join(dir || path.join(root, (cfg.project && cfg.project.reportsDir) || 'qc-reports'), 'locale');
+  fs.mkdirSync(outDir, { recursive: true });
+  const saved = path.join(outDir, `${name}-${locale}.json`);
+  fs.writeFileSync(saved, `${JSON.stringify(result, null, 2)}\n`);
+  out(L.format(result));
+  out(`Saved ${dir ? path.relative(dir, saved).split(path.sep).join('/') : saved}: attach it with the screenshot as evidence for a check or issue.`);
+  return 0;
+}
+
+function main(argv, deps = {}) {
   const args = parseArgv(argv);
   const cmd = args._[0];
   if (!cmd || args.help || cmd === 'help') { out(HELP); return cmd ? 0 : 1; }
+  if (cmd === 'devices' || cmd === 'install' || cmd === 'builds') return cmdBuilds(cmd, args, deps);
+  if (cmd === 'security') return cmdSecurity(args, deps);
+  if (cmd === 'locale') return cmdLocale(args, deps);
 
   if (cmd === 'prereqs') {
     const result = prereqs(parseTickets(args.tickets));
@@ -475,7 +712,12 @@ function main(argv) {
       }
       const evidence = evidencePaths(dir, args.evidence, { required: status !== 'blocked' });
       if (status === 'blocked' && !str(args.note)) throw new Error('a blocked check needs --note saying what blocked it');
+      const locale = str(args.locale);
+      const known = (p.languages && p.languages.locales) || [];
+      if (locale && known.length && !known.includes(locale)) throw new Error(`--locale must be one of the batch languages: ${known.join(', ')}`);
+      if (kind === 'locale' && !locale) throw new Error('a locale check needs --locale');
       const entry = { id, kind, title: str(args.title) || id, criterion: str(args.criterion) || null, status, evidence, note: str(args.note), at: new Date().toISOString() };
+      if (locale) entry.locale = locale;
       const i = t.checks.findIndex(c => c.id === id);
       if (i >= 0) t.checks[i] = entry; else t.checks.push(entry);
       if (t.status === 'queued') { t.status = 'running'; t.startedAt = entry.at; }
@@ -525,7 +767,7 @@ function main(argv) {
     }
     case 'finish': {
       const t = ticketOf(p, key);
-      const v = computeVerdict(t, { dir, needs: p.needs });
+      const v = computeVerdict(t, { dir, needs: p.needs, languages: p.languages });
       t.verdict = v.verdict;
       t.reasons = v.reasons;
       t.status = 'done';
@@ -540,10 +782,13 @@ function main(argv) {
       const c = counts(p);
       if (args.json) { out(JSON.stringify({ batch: p.batch, status: p.status, counts: c, overall: overallOf(p) }, null, 2)); return 0; }
       out(`${p.batch} (${p.status}): ${c.accepted} accepted, ${c.rejected} rejected, ${c.needsHuman} need a person, ${c.running} running, ${c.queued} queued`);
+      const lc = languageCoverage(p);
+      if (lc) out(`  languages: ${lc.locales.map(l => `${l}${lc.rtl.includes(l) ? ' (right to left)' : ''}`).join(', ')}; main ${lc.main}${p.languages.switchHow ? `; switch: ${p.languages.switchHow}` : ''}`);
       for (const k of p.order) {
         const t = p.tickets[k];
         const tally = CHECK_STATUS.map(s => `${t.checks.filter(ch => ch.status === s).length} ${s}`).join(', ');
-        out(`  ${k.padEnd(12)} ${(t.verdict || t.status).padEnd(12)} ${tally}, ${t.issues.length} issue(s)`);
+        const missing = lc ? lc.locales.filter(l => !t.checks.some(ch => (ch.locale || lc.main) === l)) : [];
+        out(`  ${k.padEnd(12)} ${(t.verdict || t.status).padEnd(12)} ${tally}, ${t.issues.length} issue(s)${missing.length ? `, no check yet in ${missing.join(', ')}` : ''}`);
       }
       return 0;
     }
@@ -589,14 +834,19 @@ function main(argv) {
 }
 
 module.exports = {
-  main, computeVerdict, buildReport, overallOf, counts, createServer, parseTickets, emptyProgress, newTicket,
+  main, computeVerdict, buildReport, languageCoverage, cellText, jiraDraft, overallOf, counts, createServer, parseTickets, emptyProgress, newTicket,
   CATEGORIES, VERDICTS, CHECK_KINDS,
 };
 
 if (require.main === module) {
   try {
     const code = main(process.argv.slice(2));
-    if (code !== null) process.exitCode = code;
+    if (code && typeof code.then === 'function') {
+      code.then((c) => { process.exitCode = c; }, (err) => {
+        process.stderr.write(`ERROR: ${err && err.message ? err.message : err}\n`);
+        process.exitCode = 1;
+      });
+    } else if (code !== null) process.exitCode = code;
   } catch (err) {
     process.stderr.write(`ERROR: ${err && err.message ? err.message : err}\n`);
     process.exitCode = 1;

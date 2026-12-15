@@ -194,21 +194,36 @@ Reports include `concurrency.json` alongside the existing summary and evidence.
 
 Product owners or the delivery team share tickets; `qc-check run uat
 ABC-101,ABC-102` gives each one ACCEPT, REJECT or NEEDS HUMAN, with the
-evidence behind it. Acceptance criteria come from the ticket, its parent story,
-comments, a BRD or a design, never from the code. Beyond the criteria, the
+evidence behind it. Jira is required; a BRD (`--brd`) and a Figma design
+(`--figma`) are optional. Acceptance criteria come from the ticket, its parent
+story and comments, then the BRD or design if given, never from the code. Beyond the criteria, the
 batch checks analytics funnels (`qc/funnel.js`, from a debug-only event tap or
 Firebase and Adjust verbose logs), the critical journeys the ticket touches,
 race conditions, and backward and forward compatibility for mobile.
 
-Before a batch, fill `qc.uat.json` from `qc.uat.example.json` and the funnels
-from `qc.funnels.example.json`; `node qc/uat.js prereqs` lists what is still
+Testers don't need the app's code: `qc-check setup --uat` in an empty folder
+asks only for the app ids, devices and Jira. `node qc/uat.js devices` finds the
+connected real phones, emulators and simulators, `node qc/uat.js install`
+installs an `.apk` or `.ipa` on them, and `node qc/uat.js builds` proves each
+one runs the UAT build (a run refuses to start otherwise; TestFlight and Play
+test builds are installed by hand and checked the same way).
+When the app ships more than one language, each ticket is also checked in
+every language, and `node qc/uat.js locale` scans each screen for layouts that
+did not mirror in Arabic and other right-to-left languages, untranslated text,
+raw keys, cut-off and overlapping text.
+An optional `node qc/uat.js security --android app.apk --ios app.ipa` sends the
+build files to your own MobSF and adds its findings, grouped by OWASP Mobile
+Top 10 category with the security score, to the report and the dashboard.
+
+Before a batch, fill `qc.uat.json` (setup writes it blank; `qc.uat.example.json`
+shows filled-in values) and the funnels in `qc.funnels.json`; `node qc/uat.js prereqs` lists what is still
 missing and who provides it, and the run will not start without the required
 items. While it runs, `node qc/uat.js serve` shows the dashboard: run setup,
 counters, tickets with progress, what needs a person, what is running now, and
 issues grouped by category with their evidence. The rule is **no evidence, no
 issue**. The final `report.md` groups issues by category, and Jira comments
 are only drafted: `uat.js publish <KEY> --yes` posts one after a person
-approves it. See the [UAT workflow](skill/references/uat.md).
+approves it. People running a batch start with the [UAT setup and run guide](docs/UAT.md): what to install, what each team provides and who owns it, and how to run and publish. The agent follows the [UAT workflow](skill/references/uat.md).
 
 ## Why this exists
 
@@ -338,7 +353,7 @@ device and reports what it saw, which catches a different class of problem:
 
 | Command | What it does |
 |---------|--------------|
-| `qc-check setup` | Detect the project and write `qc.config.json`. `--yes` takes every detected value, `--force` starts fresh |
+| `qc-check setup` | Detect the project and write `qc.config.json`. `--yes` takes every detected value, `--force` starts fresh, `--uat` sets up a plain folder for UAT on builds |
 | `qc-check doctor` | Check every prerequisite and name the fix for what is missing |
 | `qc-check run <ticket>` | QC one ticket end to end (no argument: the ticket from the branch name) |
 | `qc-check run pr <n>` | QC a pull request (GitHub or Bitbucket Cloud) and the branch it merges |

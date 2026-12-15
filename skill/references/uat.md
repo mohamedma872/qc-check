@@ -6,7 +6,10 @@ UAT verdict backed by evidence. In this mode the phase list of the main skill
 does not apply. Its rules on evidence, findings, resume and never inventing
 results still do.
 
-`qc/` is the installed runtime inside the host repo. The run folder is the
+`qc/` is the installed runtime inside the host folder: an app repository, or a
+plain folder a tester set up with `qc-check setup --uat` to run UAT on builds,
+with no source code. In a plain folder there is no code to read: judge the app
+on the device only. The run folder is the
 **batch folder**, named after the batch key (`UAT-ABC-101` for one ticket,
 `UAT-ABC-101-plus2-<hash>` for several). `qc/uat.js` owns its `progress.json`,
 rebuilds `dashboard.html` on every change and writes the report. Every command
@@ -38,6 +41,35 @@ the dashboard's first screen shows the same checklist. An item marked "when"
 is needed only when a ticket touches that area (checkout, services, pricing,
 Adjust): if a ticket needs it and it is missing, that check is `blocked`.
 
+Then prove every device runs the UAT build, before the first ticket:
+
+```
+node qc/uat.js builds
+```
+
+It reads the installed version on each connected phone, emulator or simulator,
+compares it with `builds` in `qc.uat.json` and saves `builds.json` in the batch
+folder as evidence. If it says NOT READY, do not start: add a `need` that names
+the device and the build it runs, and stop. Never install a build yourself
+unless the person gave you the file; then use
+`node qc/uat.js install --android <file.apk>` or `--ios <file.ipa>`. Real
+phones count as evidence the same way emulators do; say in the report which
+device each check ran on.
+
+If the person gave you the build files and `MOBSF_API_KEY` is set (prereqs
+shows "MobSF server and API key" as ok), scan them once per batch:
+
+```
+node qc/uat.js security --android <file.apk> --ios <file.ipa>
+```
+
+The script uploads the files to MobSF, saves its reports in `security/` and
+adds a Security section to the report and dashboard, grouped by OWASP
+category. It costs no tokens: read only the summary it prints, never the
+MobSF JSON or PDF. Do not file MobSF findings as ticket issues or change a
+verdict because of them; they stay in the Security section. If the key is not
+set, skip the scan and say so in the report. Never print or store the key.
+
 ## 1. Fetch each ticket
 
 ```
@@ -46,7 +78,10 @@ node qc/tracker.js get ABC-101 --with-parent --with-comments --out <batch>/ticke
 
 (or the configured tracker tool). Read-only. A UAT sub-task is often empty:
 its acceptance criteria are on the parent story, in a criteria field, in a
-comment, or in a linked BRD or design. Note the QA sub-task's status.
+comment, or in a BRD or design. Jira is the required source. A BRD or design
+is optional: use one only when the run was given it (`--brd`, `--figma`) or
+the ticket links it, and when it disagrees with the ticket, the ticket wins
+and you add a `need`. Note the QA sub-task's status.
 
 ```
 node qc/uat.js start ABC-101 --title "<summary>" --app <app>
@@ -121,6 +156,34 @@ analytics owner to confirm in the debug view.
   backend, and an upgrade from the store build to the UAT build with data in
   place (cart, login, settings): `--kind compat`, issues in `compatibility`.
 
+## 4b. Languages and right to left
+
+`node qc/uat.js status` and the prereqs show the batch languages (from
+`languages` in `qc.uat.json`, else `project.locales`); the first is the main
+one. With more than one, each ticket needs at least one check in every
+language, or it ends NEEDS HUMAN. Keep it cheap: run the full ticket in the
+main language, then in each other language walk the ticket's screens once:
+
+1. Switch the language as `languages.switch` says. A right-to-left language
+   often needs an app restart; that restart is not a bug.
+2. On each screen of the ticket: screenshot, `node qc/dump-tree.js --save
+   <screen>-<locale>` (it keeps the page source as `.xml`), then
+   `node qc/uat.js locale trees/<n>-<screen>-<locale>.xml --locale <locale>
+   --base <the same screen's .xml in the main language>`. Read only the summary
+   it prints.
+3. Look at the screenshot for every item the scan lists, and for what it
+   can't see: text alignment, icons that should point the other way (arrows,
+   progress), dates, prices and currency.
+4. Record `node qc/uat.js check <KEY> <ID>-<locale> pass|fail --criterion <ID>
+   --locale <locale> --evidence <screenshot>,locale/<screen>-<locale>.json`, or
+   a `--kind locale` check for the screen walk. Confirmed problems are issues
+   in the `localization` category: `major` when a right-to-left screen did not
+   mirror or text is missing, cut off or a raw key; `minor` for a stray
+   untranslated word or mixed digits.
+
+Scan findings are candidates, not issues: no screenshot, no issue. Names in
+`languages.keepAsIs` stay as they are.
+
 ## 5. Issues and people
 
 ```
@@ -151,7 +214,26 @@ Never edit `progress.json` by hand: the quality gate recomputes every verdict.
 `node qc/uat.js report` writes `report.md` (with the `## Overall:` line: PASS
 when every ticket is accepted, FAIL when any is rejected, else BLOCKED),
 `report.json` and one Jira comment draft per ticket in `jira/<KEY>.md`.
-`node qc/uat.js serve` shows the live dashboard on `127.0.0.1`.
+`node qc/uat.js serve` shows the live dashboard on `127.0.0.1`. The dashboard
+shows everything the report holds, plus every screenshot and recording in the
+batch folder, grouped by ticket and labelled with the check or issue it
+proves.
+
+## Keep the run cheap
+
+The script builds the dashboard and the report, so they cost no tokens. You
+pay only for what you read. So:
+
+- Never open `dashboard.html`, `report.md`, `report.json` or `progress.json`.
+  `node qc/uat.js status` gives the same picture in a few lines.
+- Save every screenshot to a file and pass its path as `--evidence`. Look at
+  one only when you have to judge what it shows, and only once.
+- Fetch each ticket once, with `--out`, and read that file, not the Jira API
+  again.
+- Let `qc/funnel.js verify` read the event logs and use its PASS/FAIL line;
+  don't read the logs yourself.
+- Use UI trees and `--text` notes over extra screenshots where a tree answers
+  the question.
 
 ## 8. Jira write-back, only after approval
 

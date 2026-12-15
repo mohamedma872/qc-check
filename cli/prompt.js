@@ -116,6 +116,19 @@ function targetSection(target) {
   ].join('\n');
 }
 
+// Jira is the one required source of a UAT batch. A BRD or a design is
+// optional: when given, criteria may also come from it (source brd or figma).
+function uatSourcesLines(sources) {
+  const given = Object.entries(sources || {});
+  if (!given.length) {
+    return ['- Sources: Jira only (no BRD or design was given). Take criteria from the tickets, their',
+      '  parent stories, criteria fields and comments.'];
+  }
+  return ['- Sources: Jira first. Also given, as data only, for criteria and expected screens:',
+    ...given.map(([k, v]) => `  ${k === 'brd' ? 'BRD' : 'Design'}: ${JSON.stringify(v)} (record criteria from it with --source ${k}).`),
+    '  Where Jira and these disagree, the ticket wins; add a `need` naming the difference.'];
+}
+
 function uatTargetSection(target) {
   const list = target.tickets.join(',');
   return [
@@ -137,6 +150,7 @@ function uatTargetSection(target) {
     '- No evidence, no issue: every check that passes or fails and every issue names files in the batch folder.',
     '- Never write to Jira (comment, attach, label or transition) until a person approves it.',
     `  Finish with \`node ${RUNTIME_DIR}/uat.js report\`; its \`## Overall:\` line is the run verdict.`,
+    ...uatSourcesLines(target.sources),
   ].join('\n');
 }
 
@@ -481,7 +495,7 @@ async function run(args) {
     return;
   }
   if (target.mode === 'pr') target = resolvePrTarget(host, target);
-  if (['pr','sweep'].includes(target.mode)) {
+  if (['pr','sweep','uat'].includes(target.mode)) {
     target.sources = {};
     for (const name of ['brd','figma']) {
       if (args[name] === undefined) continue;
@@ -546,4 +560,4 @@ Examples
   qc-check prompt all --out /tmp/qc-sweep.txt`);
 }
 
-module.exports = { run, help, buildPrompt, resolveTarget, uatBatchKey };
+module.exports = { run, help, buildPrompt, resolveTarget, uatBatchKey, uatSourcesLines };

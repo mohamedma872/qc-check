@@ -33,5 +33,12 @@
     { "id": "sign-up", "name": "New customer sign up", "funnel": "sign-up", "steps": ["open the app logged out", "sign up with a phone number", "verify the OTP"] },
     { "id": "search", "name": "Search to product", "funnel": "search", "steps": ["search a product name", "open a result"] }
   ],
+  "languages": {
+    "locales": ["en", "ar"],
+    "rtl": ["ar"],
+    "switch": "Profile > Language; the app restarts",
+    "keepAsIs": ["Example Shop", "Apple Pay"]
+  },
+  "security": { "mobsfUrl": "http://127.0.0.1:8000" },
   "contact": "Delivery lead on the release channel"
 }

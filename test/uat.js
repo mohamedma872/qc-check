@@ -18,7 +18,7 @@ const uat = require('../runtime/uat.js');
 const prereqs = require('../runtime/uat-prereqs.js');
 const dashboard = require('../runtime/uat-dashboard.js');
 const gate = require('../runtime/quality-gate.js');
-const { resolveTarget } = require('../cli/prompt.js');
+const { resolveTarget, uatSourcesLines } = require('../cli/prompt.js');
 
 let passed = 0;
 const pending = [];
@@ -69,6 +69,16 @@ test('the uat target splits, uppercases and dedupes tickets into a stable batch 
   assert.strictEqual(a.id.slice(-6), b.id.slice(-6), 'the same tickets in another order share the hash');
   assert.strictEqual(resolveTarget(['uat', 'ABC-7']).id, 'UAT-ABC-7');
   assert.strictEqual(resolveTarget(['uat']).id, null);
+});
+
+test('a UAT batch needs Jira; a BRD and a design are optional sources', () => {
+  assert.match(uatSourcesLines({}).join('\n'), /Jira only/);
+  const both = uatSourcesLines({ brd: 'docs/BRD.pdf', figma: 'docs/design.pdf' }).join('\n');
+  assert.match(both, /BRD: "docs\/BRD.pdf" \(record criteria from it with --source brd\)/);
+  assert.match(both, /Design: "docs\/design.pdf" \(record criteria from it with --source figma\)/);
+  assert.match(both, /the ticket wins/);
+  const jira = prereqs.ITEMS.find(i => i[1] === 'jira-access');
+  assert.strictEqual(jira[5], 'required', 'Jira access is required');
 });
 
 test('prerequisites: missing file blocks; the example files make it ready', () => {
@@ -199,6 +209,37 @@ test('the dashboard escapes text, shows setup first and holds Start while not re
   assert.match(html, /<button type="button" disabled/);
   assert.match(html, /Needs a person/);
   assert.match(html, /http-equiv="refresh"/);
+  assert.doesNotMatch(html, /https?:\/\//, 'the page loads nothing from the network');
+});
+
+test('the dashboard shows every screenshot and everything the report holds', () => {
+  const { batch } = makeHost();
+  fs.writeFileSync(path.join(batch, 'screenshots', '003-extra.png'), 'png');
+  fs.writeFileSync(path.join(batch, 'report.md'), '# r');
+  fs.mkdirSync(path.join(batch, 'jira'));
+  fs.writeFileSync(path.join(batch, 'jira', 'ABC-101.md'), 'draft');
+  const p = uat.emptyProgress('UAT-ABC-101', 'stage');
+  p.status = 'done';
+  p.order = ['ABC-101'];
+  p.tickets['ABC-101'] = {
+    ...uat.newTicket('ABC-101'), title: 'Cart badge', status: 'done', verdict: 'REJECT', reasons: ['I1 major: pay tapped twice'],
+    criteria: [{ id: 'AC1', text: 'badge shows', source: 'story' }],
+    checks: [{ id: 'C1', criterion: 'AC1', kind: 'criterion', title: 'badge visible', status: 'pass', note: 'on cart', evidence: ['screenshots/001-cart.png'] }],
+    issues: [{ id: 'I1', category: 'race-condition', severity: 'major', title: 'pay tapped twice', evidence: ['screenshots/002-pay.png', 'screenshots/gone.png'] }],
+  };
+  const html = dashboard.render(p, { dir: batch });
+  for (const shot of ['001-cart.png', '002-pay.png', '003-extra.png']) assert.ok(html.includes(`screenshots/${shot}`), shot);
+  assert.match(html, /C1 badge visible/);
+  assert.match(html, /Not linked to a check or issue/);
+  assert.match(html, /File missing/);
+  assert.match(html, /class="lightbox" id="shot-1"/);
+  assert.match(html, /Overall: FAIL/);
+  assert.match(html, /<th>Why<\/th>/);
+  assert.match(html, /I1 major: pay tapped twice/);
+  assert.match(html, /Draft Jira comment/);
+  assert.match(html, /href="report.md"/);
+  assert.match(html, /href="jira\/ABC-101.md"/);
+  assert.match(html, /on cart/);
   assert.doesNotMatch(html, /https?:\/\//, 'the page loads nothing from the network');
 });
 
@@ -342,6 +383,364 @@ test('publish needs --yes and a verdict', () => {
   cli(host, batch, 'init', 'ABC-101');
   assert.match(cli(host, batch, 'publish', 'ABC-101').out, /approval first/);
   assert.match(cli(host, batch, 'publish', 'ABC-101', '--yes').out, /no verdict/);
+});
+
+
+// ---------------------------------------------------------------- builds
+
+const builds = require('../runtime/uat-builds.js');
+const setupCli = require('../cli/setup.js');
+
+// A fake shell: each rule is [regex on "cmd args", result or fn(args)].
+function fakeExec(rules, calls = []) {
+  return (cmd, args) => {
+    const line = [cmd, ...args].join(' ');
+    calls.push(line);
+    for (const [re, res] of rules) {
+      if (re.test(line)) return typeof res === 'function' ? res(args) : { code: 0, out: '', err: '', ...res };
+    }
+    return { code: 1, out: '', err: `unexpected: ${line}` };
+  };
+}
+
+const ADB_LIST = 'List of devices attached\nR58N123ABC     device usb:1-1 product:a52 model:Galaxy_A52 device:a52 transport_id:1\nemulator-5554  device product:sdk model:sdk_gphone64 transport_id:2\nZX1G22  unauthorized usb:1-2 transport_id:3\n';
+const DUMPSYS = 'Packages:\n  Package [com.example.shop] (1a2b):\n    versionCode=210 minSdk=24 targetSdk=34\n    versionName=2.14.0\n';
+
+test('connected phones and emulators are listed with their kind and OS', () => {
+  const exec = fakeExec([[/^adb devices -l$/, { out: ADB_LIST }], [/getprop ro.build.version.release/, { out: '14\n' }]]);
+  const list = builds.listDevices({ exec, platform: 'linux' });
+  assert.deepStrictEqual(list.devices.map(d => [d.id, d.kind, d.state, d.name]), [
+    ['R58N123ABC', 'device', 'device', 'Galaxy A52'],
+    ['emulator-5554', 'emulator', 'device', 'sdk gphone64'],
+    ['ZX1G22', 'device', 'unauthorized', 'ZX1G22'],
+  ]);
+  assert.strictEqual(list.devices[0].os, 'Android 14');
+  assert.ok(list.notes.some(n => /Mac with Xcode/.test(n)));
+  assert.match(builds.formatDevices(list), /R58N123ABC[\s\S]*\(ready\)[\s\S]*unauthorized/);
+  const iphones = builds.parseDevicectl(JSON.stringify({ result: { devices: [
+    { identifier: 'X', hardwareProperties: { udid: '00008110-AAA', reality: 'physical', platform: 'iOS' }, deviceProperties: { name: 'QA iPhone', osVersionNumber: '18.2' }, connectionProperties: { tunnelState: 'connected' } },
+    { identifier: 'Y', hardwareProperties: { udid: 'SIM', reality: 'virtual', platform: 'iOS' } },
+  ] } }));
+  assert.deepStrictEqual(iphones.map(d => [d.id, d.kind, d.state, d.os]), [['00008110-AAA', 'device', 'device', 'iOS 18.2']]);
+  const sims = builds.parseSimctl(JSON.stringify({ devices: { 'com.apple.CoreSimulator.SimRuntime.iOS-18-2': [{ udid: 'S1', name: 'iPhone 16', state: 'Booted' }, { udid: 'S2', name: 'iPhone SE', state: 'Shutdown' }] } }));
+  assert.deepStrictEqual(sims.map(d => [d.id, d.kind, d.os]), [['S1', 'simulator', 'iOS 18.2']]);
+});
+
+test('devices --save writes the one connected phone per platform into the config', () => {
+  const host = fs.mkdtempSync(path.join(os.tmpdir(), 'qc-uat-dev-'));
+  const cfgFile = path.join(host, 'qc.config.json');
+  fs.writeFileSync(cfgFile, JSON.stringify({ devices: { android: { enabled: true, avd: 'Pixel_8' } }, app: { defaultFlavor: 'uat' } }));
+  const list = { devices: [
+    { platform: 'android', id: 'R58N123ABC', name: 'Galaxy A52', kind: 'device', state: 'device' },
+    { platform: 'android', id: 'emulator-5554', name: 'sdk', kind: 'emulator', state: 'device' },
+    { platform: 'ios', id: '00008110-AAA', name: 'QA iPhone', kind: 'device', state: 'device' },
+  ], notes: [] };
+  const two = builds.chooseDevices(list, {});
+  assert.ok(!two.chosen.android && two.chosen.ios);
+  assert.match(two.problems[0], /2 android devices[\s\S]*--android <id>/);
+  const pick = builds.chooseDevices(list, { android: 'R58N123ABC' });
+  assert.deepStrictEqual(pick.problems, []);
+  const saved = builds.saveDevices(cfgFile, pick.chosen);
+  assert.strictEqual(saved.length, 2);
+  const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+  assert.deepStrictEqual([cfg.devices.android.udid, cfg.devices.android.avd, cfg.devices.ios.udid, cfg.devices.ios.realDevice, cfg.devices.ios.enabled], ['R58N123ABC', '', '00008110-AAA', true, true]);
+  assert.strictEqual(cfg.app.defaultFlavor, 'uat', 'the rest of the config is kept');
+  assert.match(builds.chooseDevices(list, { ios: 'nope' }).problems.join(), /ios nope is not connected/);
+});
+
+test('the UAT build is checked on every connected device against qc.uat.json', () => {
+  assert.deepStrictEqual(builds.expectedFrom('2.14.0 build 210 from the UAT build channel'), { version: '2.14.0', build: '210', text: '2.14.0 build 210 from the UAT build channel' });
+  assert.deepStrictEqual(builds.expectedFrom('TestFlight 2.14.0 (210)').build, '210');
+  assert.strictEqual(builds.expectedFrom('').version, '');
+  const cfg = { app: { defaultFlavor: 'uat', flavors: { uat: { androidPackage: 'com.example.shop', iosBundleId: 'com.example.shop' } } } };
+  const list = { devices: [{ platform: 'android', id: 'R58N123ABC', name: 'Galaxy A52', kind: 'device', state: 'device' }], notes: [] };
+  const exec = fakeExec([[/dumpsys package com\.example\.shop/, { out: DUMPSYS }]]);
+  let r = builds.checkBuilds({ cfg, uat: { builds: { android: '2.14.0 build 210' } }, list, exec });
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.strictEqual(r.rows[0].installed, '2.14.0 (210)');
+  assert.match(builds.formatBuilds(r), /^OK: every connected device runs the UAT build/);
+  r = builds.checkBuilds({ cfg, uat: { builds: { android: '2.14.0 build 211' } }, list, exec });
+  assert.ok(!r.ok);
+  assert.match(r.rows[0].why, /installed build 210, expected 211/);
+  r = builds.checkBuilds({ cfg, uat: { builds: { android: '2.15.0' } }, list, exec });
+  assert.match(builds.formatBuilds(r), /NOT READY[\s\S]*installed 2\.14\.0, expected 2\.15\.0[\s\S]*qc\.uat\.json: 2\.15\.0/);
+  r = builds.checkBuilds({ cfg, uat: {}, list, exec });
+  assert.match(r.rows[0].why, /names no version/);
+  r = builds.checkBuilds({ cfg, uat: { builds: { android: '2.14.0' } }, list, exec: fakeExec([[/dumpsys/, { out: 'nothing' }]]) });
+  assert.match(r.rows[0].why, /not installed/);
+  r = builds.checkBuilds({ cfg: { app: { defaultFlavor: 'uat', flavors: {} } }, uat: { builds: { android: '2.14.0' } }, list, exec });
+  assert.match(r.rows[0].why, /set the Android package id/);
+  assert.ok(!builds.checkBuilds({ cfg, uat: {}, list: { devices: [], notes: [] }, exec }).ok, 'no device is never ready');
+});
+
+test('a build file is installed on the right devices, with plain reasons when it fails', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qc-uat-apk-'));
+  const apk = path.join(dir, 'shop-uat.apk');
+  const ipa = path.join(dir, 'shop-uat.ipa');
+  fs.writeFileSync(apk, 'apk');
+  fs.writeFileSync(ipa, 'ipa');
+  const list = { devices: [
+    { platform: 'android', id: 'A1', name: 'Phone 1', kind: 'device', state: 'device' },
+    { platform: 'android', id: 'A2', name: 'Phone 2', kind: 'device', state: 'device' },
+    { platform: 'android', id: 'A3', name: 'Phone 3', kind: 'device', state: 'unauthorized' },
+    { platform: 'ios', id: 'I1', name: 'QA iPhone', kind: 'device', state: 'device' },
+    { platform: 'ios', id: 'S1', name: 'iPhone 16', kind: 'simulator', state: 'device' },
+  ], notes: [] };
+  const calls = [];
+  const exec = fakeExec([
+    [/^adb -s A1 install/, { out: 'Performing Streamed Install\nSuccess\n' }],
+    [/^adb -s A2 install/, { code: 1, err: 'adb: failed to install x.apk: Failure [INSTALL_FAILED_VERSION_DOWNGRADE]' }],
+    [/devicectl device install app --device I1/, { out: 'App installed' }],
+  ], calls);
+  const res = builds.installBuild({ files: { android: apk, ios: ipa }, list, exec });
+  assert.deepStrictEqual(res.map(r => [r.id, r.ok]), [['A1', true], ['A2', false], ['I1', true], ['S1', false]]);
+  assert.match(res[1].why, /INSTALL_FAILED_VERSION_DOWNGRADE: a newer build is installed; uninstall it first/);
+  assert.match(res[3].why, /simulator takes an \.app/);
+  assert.ok(!calls.some(c => /A3/.test(c)), 'an unauthorized phone is left alone');
+  assert.ok(calls.includes(`adb -s A1 install -r ${apk}`));
+  const only = builds.installBuild({ files: { android: apk }, list, only: 'A1', exec });
+  assert.deepStrictEqual(only.map(r => r.id), ['A1']);
+  assert.match(builds.installBuild({ files: { android: path.join(dir, 'shop.aab') }, list, exec })[0].why, /not found/);
+  fs.writeFileSync(path.join(dir, 'shop.aab'), 'aab');
+  assert.match(builds.installBuild({ files: { android: path.join(dir, 'shop.aab') }, list, only: 'A1', exec })[0].why, /takes an \.apk/);
+  assert.match(builds.installBuild({ files: { ios: apk }, list, only: 'I1', exec })[0].why, /\.ipa signed for that device[\s\S]*TestFlight/);
+});
+
+test('uat.js builds saves builds.json in the reports folder and the batch', () => {
+  const { host, batch } = makeHost();
+  const cfg = { repoRoot: host, project: { reportsDir: 'qc-reports' }, app: { defaultFlavor: 'uat', flavors: { uat: { androidPackage: 'com.example.shop' } } } };
+  const exec = fakeExec([[/^adb devices -l$/, { out: 'List of devices attached\nR58N123ABC device model:Galaxy_A52\n' }], [/getprop/, { out: '14\n' }], [/dumpsys package/, { out: DUMPSYS }]]);
+  const lines = [];
+  const write = process.stdout.write;
+  process.stdout.write = (s) => { lines.push(String(s)); return true; };
+  let code;
+  try {
+    code = uat.main(['builds'], { exec, platform: 'linux', cfg, uat: { builds: { android: '2.14.0 build 210' } }, runDir: batch });
+  } finally {
+    process.stdout.write = write;
+  }
+  assert.strictEqual(code, 0, lines.join(''));
+  for (const f of [path.join(host, 'qc-reports', 'builds.json'), path.join(batch, 'builds.json')]) {
+    const saved = JSON.parse(fs.readFileSync(f, 'utf8'));
+    assert.ok(saved.ok && saved.rows[0].installed === '2.14.0 (210)');
+  }
+});
+
+test('setup --uat works in an empty folder and asks nothing about code', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qc-uat-setup-'));
+  const r = cp.spawnSync(process.execPath, [path.join(ROOT, 'bin', 'qc-check.js'), 'setup', '--uat', '--yes'], { cwd: dir, encoding: 'utf8', env: { ...process.env, PATH: path.dirname(process.execPath) } });
+  const text = `${r.stdout}${r.stderr}`;
+  assert.strictEqual(r.status, 0, text);
+  for (const f of ['qc.config.json', 'qc.uat.json', 'qc.funnels.json', path.join('qc', 'uat-builds.js')]) assert.ok(fs.existsSync(path.join(dir, f)), `${f} missing`);
+  assert.doesNotMatch(text, /codeMap|testCommand|translationsDir|androidActivity|stack not recognised/);
+  assert.match(text, /node qc\/uat\.js install --android <file\.apk>/);
+  const blank = JSON.parse(fs.readFileSync(path.join(dir, 'qc.uat.json'), 'utf8'));
+  assert.strictEqual(blank.builds.android, '');
+  assert.deepStrictEqual(blank.criticalJourneys, []);
+  assert.strictEqual(blank.analytics.funnelsFile, 'qc.funnels.json');
+  assert.doesNotMatch(blank._comment, /Copy to/);
+  const cfg = JSON.parse(fs.readFileSync(path.join(dir, 'qc.config.json'), 'utf8'));
+  assert.strictEqual(cfg.app.defaultFlavor, 'uat');
+  assert.strictEqual(cfg.backend.enabled, false);
+  assert.strictEqual(cfg.tracker.kind, 'jira');
+  // Run again after filling it in: the tester's qc.uat.json is kept.
+  fs.writeFileSync(path.join(dir, 'qc.uat.json'), '{"contact":"me"}');
+  const again = cp.spawnSync(process.execPath, [path.join(ROOT, 'bin', 'qc-check.js'), 'setup', '--uat', '--yes'], { cwd: dir, encoding: 'utf8', env: { ...process.env, PATH: path.dirname(process.execPath) } });
+  assert.strictEqual(again.status, 0, again.stderr);
+  assert.match(again.stdout, /kept {5}qc\.uat\.json/);
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'qc.uat.json'), 'utf8'), '{"contact":"me"}');
+});
+
+const security = require('../runtime/uat-security.js');
+
+// Shaped like a real MobSF 4.7 report_json and scorecard.
+const MOBSF_REPORT = {
+  app_name: 'Shop', package_name: 'com.example.shop', version_name: '2.14.0', version_code: '210', md5: 'a'.repeat(32),
+  code_analysis: { findings: {
+    android_insecure_ssl: { files: { 'a/B.java': '1' }, metadata: { severity: 'high', 'owasp-mobile': 'M3: Insecure Communication', masvs: 'MSTG-NETWORK-3', cwe: 'CWE-295: Improper Certificate Validation', description: 'Insecure Implementation of SSL. Trusting all the certificates is a critical Security Hole.' } },
+    android_hardcoded: { files: { 'a/C.java': '2' }, metadata: { severity: 'warning', 'owasp-mobile': 'm9', description: 'Files may contain hardcoded sensitive information like usernames, passwords, keys etc.' } },
+  } },
+  manifest_analysis: { manifest_findings: [{ rule: 'app_allowbackup', title: 'Application Data can be Backed up', severity: 'warning' }] },
+};
+const MOBSF_CARD = {
+  security_score: 48,
+  high: [
+    { title: 'Insecure Implementation of SSL. Trusting all the certificates is a critical Security Hole.', description: 'Insecure Implementation of SSL. Trusting all the certificates is a critical Security Hole.\nFiles: a/B.java', section: 'code' },
+    { title: 'Application vulnerable to Janus Vulnerability', description: 'Signed with v1 only.', section: 'certificate' },
+    { title: 'Application vulnerable to Janus Vulnerability', description: 'duplicate', section: 'certificate' },
+  ],
+  warning: [
+    { title: 'Files may contain hardcoded sensitive information like usernames, passwords, keys etc.', description: 'x', section: 'code' },
+    { title: 'Application Data can be Backed up', description: 'allowBackup is true', section: 'manifest' },
+    { title: 'This app may contain hardcoded secrets', description: 'The following secrets were identified from the app.\n"api_key" : "AIzaFAKEFAKEFAKE"', section: 'secrets' },
+  ],
+  info: [{ title: 'The App logs information.', description: '', section: 'code' }],
+  secure: [{ title: 'No trackers', section: 'trackers' }],
+};
+
+test('MobSF findings keep MobSF\'s OWASP label, map only unlabelled sections, and hide secrets', () => {
+  const r = security.parseReport(MOBSF_REPORT, MOBSF_CARD);
+  assert.strictEqual(r.score, 48);
+  assert.deepStrictEqual(r.counts, { high: 2, warning: 3, info: 1, secure: 1 });
+  assert.deepStrictEqual(r.app, { name: 'Shop', id: 'com.example.shop', version: '2.14.0', build: '210' });
+  const ssl = r.findings.find(f => /SSL/.test(f.title));
+  assert.strictEqual(ssl.owaspLabel, 'M3: Insecure Communication');
+  assert.strictEqual(ssl.mapped, false);
+  assert.match(ssl.cwe, /CWE-295/);
+  assert.strictEqual(r.findings.find(f => /hardcoded sensitive/.test(f.title)).owaspLabel, 'M9: Reverse Engineering');
+  const backup = r.findings.find(f => f.section === 'manifest');
+  assert.ok(backup.owaspLabel.startsWith('M1:') && backup.mapped);
+  assert.strictEqual(r.findings.find(f => f.section === 'certificate').owaspLabel, security.NOT_MAPPED);
+  assert.doesNotMatch(JSON.stringify(r), /AIzaFAKE/, 'the secrets themselves never reach the summary');
+  const groups = security.byOwasp([{ platform: 'android', ...r }]).map(g => g.label);
+  assert.deepStrictEqual(groups, ['M1: Improper Platform Usage', 'M3: Insecure Communication', 'M9: Reverse Engineering', security.NOT_MAPPED]);
+  assert.throws(() => security.resolveServer({ flag: 'http://user:pw@127.0.0.1:8000' }), /MOBSF_API_KEY/);
+  assert.throws(() => security.resolveServer({ flag: 'file:///etc' }), /http/);
+  assert.strictEqual(security.resolveServer({ uat: {}, env: {} }), security.DEFAULT_SERVER);
+});
+
+function fakeMobsf(calls) {
+  return async ({ url, headers, body }) => {
+    const endpoint = new URL(url).pathname;
+    calls.push({ endpoint, auth: headers.Authorization, body: body.toString('latin1') });
+    const json = (o) => ({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(o)) });
+    if (headers.Authorization !== 'test-key') return { status: 401, headers: {}, body: Buffer.from('{"error":"unauthorized"}') };
+    if (endpoint === '/api/v1/upload') return json({ hash: 'a'.repeat(32), scan_type: 'apk', file_name: 'app.apk' });
+    if (endpoint === '/api/v1/scan') return json({ ok: true });
+    if (endpoint === '/api/v1/report_json') return json(MOBSF_REPORT);
+    if (endpoint === '/api/v1/scorecard') return json(MOBSF_CARD);
+    if (endpoint === '/api/v1/download_pdf') return { status: 200, headers: {}, body: Buffer.from('%PDF-1.4 fake') };
+    return { status: 404, headers: {}, body: Buffer.from('{"error":"nope"}') };
+  };
+}
+
+test('uat.js security scans the build with MobSF and adds it to the batch report and dashboard', async () => {
+  const { host, batch } = makeHost();
+  cli(host, batch, 'init', 'ABC-101');
+  const apk = path.join(host, 'app.apk');
+  fs.writeFileSync(apk, 'PK fake apk');
+  const calls = [];
+  const lines = [];
+  const write = process.stdout.write;
+  const run = async (argv, env) => {
+    process.stdout.write = (s) => { lines.push(String(s)); return true; };
+    try {
+      return await uat.main(argv, { cfg: { repoRoot: host }, uat: {}, runDir: batch, env, request: fakeMobsf(calls) });
+    } finally {
+      process.stdout.write = write;
+    }
+  };
+  await assert.rejects(run(['security', '--android', apk], {}), /MOBSF_API_KEY/);
+  await assert.rejects(run(['security', '--ios', path.join(host, 'App.app')], { MOBSF_API_KEY: 'test-key' }), /not found/);
+  const code = await run(['security', '--android', apk, '--fail-on', 'high'], { MOBSF_API_KEY: 'test-key' });
+  assert.strictEqual(code, 4, lines.join(''));
+  assert.deepStrictEqual(calls.map(c => c.endpoint), ['/api/v1/upload', '/api/v1/scan', '/api/v1/report_json', '/api/v1/scorecard', '/api/v1/download_pdf']);
+  assert.ok(calls.every(c => c.auth === 'test-key'));
+  assert.match(calls[0].body, /filename="app\.apk"[\s\S]*PK fake apk/);
+  assert.strictEqual(calls[1].body, `hash=${'a'.repeat(32)}`);
+  for (const f of ['security.json', 'android-mobsf.json', 'android-mobsf.pdf']) assert.ok(fs.existsSync(path.join(batch, 'security', f)), f);
+  const p = progress(batch);
+  assert.strictEqual(p.security.results[0].score, 48);
+  assert.deepStrictEqual(p.security.results[0].evidence, ['security/android-mobsf.json', 'security/android-mobsf.pdf']);
+  for (const f of ['progress.json', path.join('security', 'security.json'), 'dashboard.html']) {
+    assert.doesNotMatch(fs.readFileSync(path.join(batch, f), 'utf8'), /test-key/, `${f} holds the API key`);
+  }
+  const { markdown, json } = uat.buildReport(batch, p);
+  assert.match(markdown, /## Security \(MobSF\)/);
+  assert.match(markdown, /### M3: Insecure Communication \(1\)/);
+  assert.strictEqual(json.security.results.length, 1);
+  assert.match(fs.readFileSync(path.join(batch, 'dashboard.html'), 'utf8'), /id="security"[\s\S]*M3: Insecure Communication/);
+  assert.strictEqual(json.overall, uat.overallOf(p), 'the scan does not change the verdicts');
+  // No evidence, no issue: a deleted MobSF report drops the result.
+  fs.unlinkSync(path.join(batch, 'security', 'android-mobsf.json'));
+  assert.strictEqual(uat.buildReport(batch, p).json.security.results.length, 0);
+  assert.strictEqual(await run(['security', '--android', apk], { MOBSF_API_KEY: 'wrong' }), 1, 'a refused key is a failed scan');
+  const after = progress(batch).security;
+  assert.match(after.errors[0].error, /refused the API key/);
+  assert.strictEqual(after.results[0].score, 48, 'a failed rescan keeps the last good scan');
+});
+
+const localeScan = require('../runtime/uat-locale.js');
+
+function androidXml(nodes) {
+  const body = nodes.map(([id, text, b, desc]) => `<node index="0" text="${text}" resource-id="${id}" class="android.widget.TextView" content-desc="${desc || ''}" clickable="true" enabled="true" bounds="${b}" displayed="true" />`).join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?><hierarchy index="0" class="hierarchy" rotation="0" width="1080" height="2400">\n<node class="android.widget.FrameLayout" text="" resource-id="" bounds="[0,0][1080,2400]">\n${body}\n</node></hierarchy>`;
+}
+const CART_EN = androidXml([
+  ['com.example.shop:id/nav_back', '', '[0,50][100,150]', 'Navigate up'],
+  ['com.example.shop:id/title', 'Cart', '[120,50][400,150]'],
+  ['com.example.shop:id/checkout', 'Checkout', '[800,2000][1080,2100]'],
+]);
+const CART_AR = androidXml([
+  ['com.example.shop:id/nav_back', '', '[980,50][1080,150]', 'رجوع'],
+  ['com.example.shop:id/title', 'السلة', '[680,50][960,150]'],
+  ['com.example.shop:id/checkout', 'Checkout', '[800,2000][1080,2100]'],
+  ['com.example.shop:id/empty', 'cart.empty_title', '[100,400][900,500]'],
+  ['com.example.shop:id/hello', 'مرحبا {name}', '[100,520][900,600]'],
+  ['com.example.shop:id/promo', 'توصيل مجاني لطلبات فوق…', '[100,620][900,700]'],
+  ['com.example.shop:id/price', 'السعر ١٢٠ ريال', '[100,720][700,800]'],
+  ['com.example.shop:id/old', 'كان 150 ريال', '[400,740][1000,820]'],
+  ['com.example.shop:id/brand', 'Example Shop', '[100,900][500,960]'],
+]);
+
+test('the language scan finds untranslated text, raw keys, cut-off text and a layout that did not mirror', () => {
+  const r = localeScan.check({ xml: CART_AR, baseXml: CART_EN, locale: 'ar', keepAsIs: ['Example Shop'], screen: 'cart' });
+  const rules = (rule) => r.findings.filter(f => f.rule === rule);
+  assert.strictEqual(r.rtl, true);
+  assert.deepStrictEqual(r.mirroring, { compared: 3, mirrored: 2, notMirrored: 1 });
+  assert.strictEqual(rules('not-mirrored')[0].id, 'com.example.shop:id/checkout');
+  assert.deepStrictEqual(rules('untranslated').map(f => f.text), ['Checkout'], 'Arabic text, numbers and brand names are fine');
+  assert.strictEqual(rules('raw-key')[0].text, 'cart.empty_title');
+  assert.strictEqual(rules('placeholder')[0].text, 'مرحبا {name}');
+  assert.strictEqual(rules('cut-off').length, 1);
+  assert.strictEqual(rules('overlap').length, 1);
+  assert.strictEqual(rules('mixed-digits').length, 1);
+  // The main language on its own: nothing to flag.
+  assert.deepStrictEqual(localeScan.check({ xml: CART_EN, locale: 'en' }).findings, []);
+  // Right to left without the main-language screen: a back button on the left is flagged.
+  const alone = localeScan.check({ xml: CART_EN.replace('Navigate up', 'Back'), locale: 'ar' });
+  assert.ok(alone.findings.some(f => f.rule === 'not-mirrored'));
+  const ios = localeScan.parseTree('<XCUIElementTypeApplication name="Shop" x="0" y="0" width="390" height="844"><XCUIElementTypeStaticText name="cart_title" label="Cart" x="20" y="60" width="120" height="30" visible="true"/></XCUIElementTypeApplication>');
+  assert.strictEqual(ios.width, 390);
+  assert.deepStrictEqual(ios.elements.find(e => e.type === 'StaticText'), { type: 'StaticText', id: 'cart_title', text: 'Cart', box: [20, 60, 140, 90] });
+  assert.deepStrictEqual(localeScan.languagesOf({ uat: {}, cfg: { project: { locales: ['en', 'ar'], rtlLocales: [] } } }).rtl, ['ar']);
+});
+
+test('a batch with two languages needs a check in each one, and reports them per ticket', () => {
+  const { host, batch } = makeHost();
+  fs.writeFileSync(path.join(host, 'qc.uat.json'), JSON.stringify({ languages: { locales: ['en', 'ar'], switch: 'Profile > Language', keepAsIs: ['Example Shop'] } }));
+  cli(host, batch, 'init', 'ABC-101');
+  assert.deepStrictEqual(progress(batch).languages.locales, ['en', 'ar']);
+  assert.deepStrictEqual(progress(batch).languages.rtl, ['ar']);
+  cli(host, batch, 'criterion', 'ABC-101', 'AC1', '--text', 'Cart shows the total', '--source', 'story');
+  assert.strictEqual(cli(host, batch, 'check', 'ABC-101', 'C1', 'pass', '--criterion', 'AC1', '--evidence', 'screenshots/001-cart.png').status, 0);
+  assert.match(cli(host, batch, 'check', 'ABC-101', 'L1', 'pass', '--kind', 'locale', '--locale', 'fr', '--evidence', 'screenshots/002-pay.png').out, /batch languages: en, ar/);
+  assert.match(cli(host, batch, 'check', 'ABC-101', 'L1', 'pass', '--kind', 'locale', '--evidence', 'screenshots/002-pay.png').out, /needs --locale/);
+  const first = cli(host, batch, 'finish', 'ABC-101');
+  assert.match(first.out, /NEEDS HUMAN/);
+  assert.match(progress(batch).tickets['ABC-101'].reasons.join(';'), /no check in ar \(right to left\)/);
+
+  fs.mkdirSync(path.join(batch, 'trees'), { recursive: true });
+  fs.writeFileSync(path.join(batch, 'trees', '003-cart.xml'), CART_AR);
+  fs.writeFileSync(path.join(batch, 'trees', '002-cart.xml'), CART_EN);
+  const scan = cli(host, batch, 'locale', 'trees/003-cart.xml', '--locale', 'ar', '--base', 'trees/002-cart.xml', '--name', 'cart');
+  assert.strictEqual(scan.status, 0, scan.out);
+  assert.match(scan.out, /mirroring: 2 of 3/);
+  assert.ok(fs.existsSync(path.join(batch, 'locale', 'cart-ar.json')));
+  assert.strictEqual(cli(host, batch, 'check', 'ABC-101', 'C1-ar', 'pass', '--criterion', 'AC1', '--locale', 'ar', '--evidence', 'screenshots/002-pay.png,locale/cart-ar.json').status, 0);
+  assert.match(cli(host, batch, 'finish', 'ABC-101').out, /^ACCEPT/);
+  const p = progress(batch);
+  const { markdown, json } = uat.buildReport(batch, p);
+  assert.match(markdown, /## Languages[\s\S]*\| Ticket \| en \| ar \(RTL\) \| Language issues \|[\s\S]*\| ABC-101 \| 1 pass \| 1 pass \| 0 \|/);
+  assert.match(markdown, /C1-ar \[ar\] pass/);
+  assert.strictEqual(json.languages.rtl[0], 'ar');
+  assert.match(fs.readFileSync(path.join(batch, 'dashboard.html'), 'utf8'), /id="languages"/);
+  cli(host, batch, 'report');
+  assert.deepStrictEqual(gate.evaluateUat(batch), []);
+  // The gate holds the agent to the same rule.
+  p.tickets['ABC-101'].checks = p.tickets['ABC-101'].checks.filter(c => c.locale !== 'ar');
+  fs.writeFileSync(path.join(batch, 'progress.json'), JSON.stringify(p));
+  assert.ok(gate.evaluateUat(batch).some(e => /evidence gives NEEDS HUMAN/.test(e)));
 });
 
 (async () => {

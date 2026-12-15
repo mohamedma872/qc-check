@@ -76,6 +76,34 @@ function needsLogin(cfg) {
   return ['android', 'android_tablet', 'ios'].some((n) => devices[n] && devices[n].enabled === true);
 }
 
+
+// A connected device that runs another build than qc.uat.json names would
+// make every verdict meaningless, so the batch does not start. With no device
+// up yet (an emulator Appium boots, say) the agent checks it first instead.
+function uatBuildCheck(runtime, host, cfg, problems) {
+  const file = path.join(runtime, 'uat-builds.js');
+  if (!fs.existsSync(file)) return;
+  let result;
+  try {
+    const B = require(file);
+    const list = B.listDevices();
+    if (!list.devices.some((d) => d.state === 'device')) {
+      info('  NOTE     no phone or emulator is connected yet: the agent checks the build before the first ticket');
+      return;
+    }
+    const uat = require(path.join(runtime, 'uat-prereqs.js')).readUat(host).data || {};
+    result = B.checkBuilds({ cfg: { ...cfg, repoRoot: host }, uat, list });
+  } catch (err) {
+    info(`  NOTE     the installed build could not be checked: ${err.message}`);
+    return;
+  }
+  if (result.ok) ok('UAT build', result.rows.map((r) => `${r.device} ${r.installed}`).join(', '));
+  else {
+    for (const r of result.rows.filter((x) => !x.ok)) info(`  WRONG    ${r.platform} ${r.device}: ${r.why}`);
+    bad(problems, 'a connected device does not run the UAT build', 'install it with `node qc/uat.js install --android <file.apk>` (or from TestFlight or the Play test track), then check with `node qc/uat.js builds`');
+  }
+}
+
 function preflight(host, cfg, env, target) {
   const problems = [];
   heading('Preflight');
@@ -105,6 +133,7 @@ function preflight(host, cfg, env, target) {
         for (const i of pre.items.filter((x) => x.status === 'missing')) info(`  MISSING  ${i.label} (${i.owner}): ${i.detail}`);
         bad(problems, `${pre.missing.length} UAT prerequisite(s) missing`, 'fill them in qc.uat.json (see qc.uat.example.json), then check with `node qc/uat.js prereqs`');
       }
+      uatBuildCheck(runtime, host, cfg, problems);
     }
   }
   // A PR run tells the agent to use these two; an older install lacks them.
@@ -355,7 +384,7 @@ async function run(args) {
   // The PR is read now (read-only), so the run folder is named after the ticket
   // id it resolves to and the prompt can name the branch under test.
   if (target.mode === 'pr') target = resolvePrTarget(host, target);
-  if (['pr','sweep'].includes(target.mode)) {
+  if (['pr','sweep','uat'].includes(target.mode)) {
     target.sources = {};
     for (const name of ['brd','figma']) {
       if (args[name] === undefined) continue;
@@ -548,8 +577,8 @@ Targets
 Options
   --dir <path>      use this repository instead of the current one
   --env <name>      the environment to test; build, backend and account follow it
-  --brd <path>      optional business requirements document for a PR or sweep
-  --figma <source>  optional Figma design link or local export for a PR or sweep
+  --brd <path>      optional business requirements document for a PR, sweep or uat batch
+  --figma <source>  optional Figma design link or local export for a PR, sweep or uat batch
   --allow-protected required to target a protected environment such as prod
   --headless        no questions: auto-approve the plan, no commits, no publishing
   --agent <kind>    override agent.kind for this run: claude, codex, custom, none
@@ -571,6 +600,7 @@ Examples
   qc-check run all --headless
   qc-check run fix ABC-123 --agent codex
   qc-check run uat ABC-101,ABC-102,ABC-103
+  qc-check run uat ABC-101,ABC-102 --brd docs/BRD.pdf --figma <design-link-or-export>
   qc-check run ABC-123 --dry-run`);
 }
 
