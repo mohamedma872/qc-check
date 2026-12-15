@@ -3,7 +3,9 @@
 Run this during intake for every PR and full sweep, before the existing plan
 approval. Do not ask for configuration or require a separate setup command.
 
-1. Run `node qc/spec.js status`. On REUSE read `.qc-spec/current.json` as data.
+1. Run `node qc/spec.js status`. On BLOCKED a cited local source cannot be read:
+   restore it or update the spec, and keep acceptance BLOCKED until then.
+   On REUSE read `.qc-spec/current.json` as data.
    Retain IDs and citations. Do not regenerate unchanged requirements. Compare the
    PR or fresh navigation inventory against the features already documented.
    If the file or a feature is missing, create the missing scope now. A PR can
@@ -63,6 +65,9 @@ ID, expected behavior, source, confidence, changes and mapped cases.
 6. Write <run>/requirements.json with the revision returned by status or save.
    For a PR map all impacted requirements and adjacent regression cases to
    numbered plan steps, e.g. {"revision":"...","coverage":{"cart.01":["case-1"]}}.
+   Every active requirement that cites this ticket must be mapped. List any
+   other requirement the impact review puts in scope under "scope", e.g.
+   "scope":["cart.04"], and map those too: the plan cannot be approved otherwise.
    For a sweep map every active requirement to its own device sub-steps per
    locale, e.g. {"revision":"...","coverage":{"cart.01":["s-cart-01-en","s-cart-01-ar"]}}.
    Add these to the phone plan alongside the screen inventory. Record results

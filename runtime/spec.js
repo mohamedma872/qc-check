@@ -31,7 +31,8 @@ function inspect(root) {
     try { if (sourceHash(root,source) !== source.digest) changed.push(source.id); }
     catch { unavailable.push(source.id); }
   }
-  return {status:changed.length?'UPDATE':'REUSE',revision:spec.revision,changed,unavailable,
+  // A cited source that cannot be read is not evidence that nothing changed.
+  return {status:unavailable.length?'BLOCKED':changed.length?'UPDATE':'REUSE',revision:spec.revision,changed,unavailable,
     remote:spec.sources.filter(s=>!s.file).map(s=>s.id)};
 }
 // Only independently sourced product material can establish expected behavior.
@@ -45,12 +46,32 @@ function supported(row,sources) {
   return Array.isArray(row.refs) && row.refs.length > 0 &&
     row.refs.every(c=>independent(sources.get(c.source),c.location));
 }
-function publish(root,draft) {
+// One writer at a time for .qc-spec. The lock records its owner, so a lock left
+// by a process that died, or one older than staleMs, is taken over.
+function locked(root,fn,{staleMs=10*60*1000,waitMs=10000}={}) {
   const dir = folder(root);
   fs.mkdirSync(dir,{recursive:true});
   const lock = path.join(dir,'writing.lock');
-  const fd = fs.openSync(lock,'wx');
-  try {
+  const until = Date.now()+waitMs;
+  for (;;) {
+    try { fs.writeFileSync(lock,JSON.stringify({pid:process.pid,at:Date.now()}),{flag:'wx'}); break; }
+    catch (e) {
+      if (e.code!=='EEXIST') throw e;
+      if (stale(lock,staleMs)) { fs.rmSync(lock,{force:true}); continue; }
+      if (Date.now()>until) throw Error('Another QC process is writing the spec ('+lock+'). Try again.');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,50);
+    }
+  }
+  try { return fn(dir); } finally { fs.rmSync(lock,{force:true}); }
+}
+function stale(lock,staleMs) {
+  let owner;
+  try { owner = read(lock); } catch { return true; }
+  if (!owner || Date.now()-Number(owner.at||0) > staleMs) return true;
+  try { process.kill(owner.pid,0); return false; } catch (e) { return e.code==='ESRCH'; }
+}
+function publish(root,draft) {
+  return locked(root,dir=>{
     const old = load(root);
     if (draft.parent !== (old?.revision || null)) throw Error('Spec changed. Read current.json and reconcile before retrying.');
     const ids = new Set(), refs = new Map();
@@ -86,16 +107,36 @@ function publish(root,draft) {
     fs.writeFileSync(active(root)+'.tmp',data);
     fs.renameSync(active(root)+'.tmp',active(root));
     return spec;
-  } finally { fs.closeSync(fd); fs.unlinkSync(lock); }
+  });
 }
+// The requirements a PR run must map: every active one that cites this
+// ticket, plus the ids the impact review listed in requirements.json "scope".
+function inScope(spec,map,ticket) {
+  const ticketSources = new Set(spec.sources.filter(s=>s.kind==='ticket' && s.ref===ticket).map(s=>s.id));
+  const ids = new Set(Array.isArray(map.scope) ? map.scope : []);
+  for (const r of spec.requirements)
+    if (r.status!=='retired' && r.refs.some(c=>ticketSources.has(c.source))) ids.add(r.id);
+  return [...ids];
+}
+// Pinned under the spec lock: a publish cannot land between reading the spec
+// and checking its sources.
 function pin(root,run,state) {
+  return locked(root,()=>pinLocked(root,run,state));
+}
+function pinLocked(root,run,state) {
   const spec = load(root);
-  if (!spec || inspect(root).changed.length) throw Error('Create or update the spec before approving the plan');
+  const status = spec ? inspect(root) : null;
+  if (!spec || status.changed.length) throw Error('Create or update the spec before approving the plan');
+  if (status.unavailable.length) throw Error('Cannot read cited source(s) '+status.unavailable.join(', ')+'. Restore them or update the spec before approving the plan');
   const map = read(path.join(run.dir,'requirements.json'));
   const sweep = run.ticket==='FULL-SWEEP';
   if (map.revision !== spec.revision || !map.coverage || !Object.keys(map.coverage).length) throw Error('Missing or stale requirements mapping');
   const live = new Map(spec.requirements.filter(r=>r.status!=='retired').map(r=>[r.id,r]));
   if (sweep && [...live.keys()].some(id=>!Object.hasOwn(map.coverage,id))) throw Error('Sweep must include every active requirement');
+  if (map.scope !== undefined && (!Array.isArray(map.scope) || !map.scope.every(id=>live.has(id))))
+    throw Error('requirements.json scope must list active requirement ids');
+  const missing = sweep ? [] : inScope(spec,map,run.ticket).filter(id=>!Object.hasOwn(map.coverage,id));
+  if (missing.length) throw Error('Map every in-scope requirement to a test case: '+missing.join(', '));
   for (const [id,steps] of Object.entries(map.coverage)) {
     if (!live.has(id) || !Array.isArray(steps) || !steps.length ||
         !steps.every(step=> typeof step==='string' && (sweep ? /^s-[a-z0-9-]+$/.test(step) : Object.hasOwn(state.approvedCoverage.rows,step))))
@@ -126,7 +167,7 @@ function check(dir,state) {
       status:failed.length?'FAIL':blocked.length?'BLOCKED':'PASS'};
   } catch { return {status:'BLOCKED',reason:'Missing or invalid specification snapshot or mapping'}; }
 }
-module.exports = {load,inspect,publish,pin,check};
+module.exports = {load,inspect,publish,pin,check,inScope,locked};
 if (require.main===module) {
   try {
     const root = require('./config').loadConfig().repoRoot;

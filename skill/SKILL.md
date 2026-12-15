@@ -368,7 +368,9 @@ If the refs are unavailable or stale, report BLOCKED until resolved. The script
 owns `pr-target.json` and `concurrency.json`. No app-specific setup is needed.
 
 1. Review each candidate against the ticket, diff, callers, shared state and
-   previous failures. Check even an empty list for missed risks. Split independent
+   previous failures. Each candidate is one rule in one file, with an ID such as
+   `payment:lib/checkout.dart`, so every changed flow gets its own trials. Quote
+   the ID when you pass it. Check even an empty list for missed risks. Split independent
    flows into separate cases with `node qc/concurrency.js add ID "sequence and expected result"`.
    Include prior QA reproductions from linked defects or available reports.
    Only rule out demonstrably irrelevant risks with

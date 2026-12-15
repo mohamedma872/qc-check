@@ -318,6 +318,28 @@ async function cmdComment(args) {
   console.log(`OK: comment ${res && res.id} ${updateId ? 'updated' : 'posted'} on ${plan.where}${link ? `: ${link}` : ''}`);
 }
 
+// What an approval needs, checked here and not only in the skill: the active
+// run says PASS with no red findings, and its concurrency evidence was taken on
+// this PR's head commit and target branch. Returns that commit and branch.
+function approvalGate(where, pr) {
+  // eslint-disable-next-line global-require
+  const runs = require('./runs.js');
+  const run = runs.currentRun();
+  if (!run || !run.dir) {fail(`ERROR: refusing to approve ${where}: no active QC run (node qc/runs.js current)`);}
+  const summary = runs.writeSummary(run);
+  if (summary.verdict !== 'PASS' || summary.findings.red !== 0) {
+    fail(
+      `ERROR: refusing to approve ${where}: run ${summary.ticket}/${summary.runId} is ` +
+        `${summary.verdict || 'without a verdict'} with ${summary.findings.red} red finding(s); only a PASS run is approved`,
+    );
+  }
+  // eslint-disable-next-line global-require
+  const concurrency = require('./concurrency');
+  const coverage = concurrency.check(run.dir, pr);
+  if (coverage.status !== 'PASS') {fail(`ERROR: refusing to approve ${where}: ${coverage.reason}`);}
+  return concurrency.target(run.dir);
+}
+
 // Approve (or withdraw an approval) as the authenticated user. An external
 // write: the workflow runs --dry-run first and approves only a PASS run.
 async function cmdApprove(args, remove) {
@@ -362,26 +384,37 @@ async function cmdApprove(args, remove) {
   const state = String(pr.state || '').toUpperCase();
   if (state !== 'OPEN') {fail(`ERROR: ${where} is ${state || 'in an unknown state'}, not OPEN: refusing to ${verb}`);}
 
-  if (!remove) {
-    const run = require('./runs').currentRun();
-    const coverage = require('./concurrency').check(run.dir, pr);
-    if (coverage.status !== 'PASS') fail('ERROR: refusing to approve: ' + coverage.reason);
-  }
+  // The approval is bound to what was tested: the head commit and target branch
+  // saved in pr-target.json. tested is null when withdrawing.
+  const tested = remove ? null : approvalGate(where, pr);
   const apiPath = bitbucketPath(ctx.remote, `/pullrequests/${n}/approve`);
   const method = remove ? 'DELETE' : 'POST';
-  const command = ['gh', 'pr', 'review', String(n), '-R', repoArg, '--approve'];
+  const reviewPath = `repos/${ctx.remote.slug}/pulls/${n}/reviews`;
+  const command = ['gh', 'api', '--method', 'POST', reviewPath, '--hostname', ctx.remote.hostname,
+    '-f', `commit_id=${tested ? tested.commit : ''}`, '-f', 'event=APPROVE'];
 
   if (dryRun) {
     console.log(`DRY RUN: would ${verb} ${ctx.kind} ${where} (${state}): ${pr.title}`);
+    if (tested) {console.log(`  tested   ${tested.commit} into ${tested.base}`);}
     if (ctx.kind === 'github') {console.log(`  command  ${command.join(' ')}`);}
     else {console.log(`  request  ${method} ${host.BITBUCKET_API.hostname}${apiPath}`);}
     console.log('OK: nothing was sent (--dry-run)');
     return;
   }
 
+  if (tested) {
+    // Read the PR and the run again right before the write: a push, a retarget
+    // or a FAIL recorded since the first check must stop the approval.
+    const now = await fetchPr(ctx, n);
+    if (now.commit !== tested.commit) {fail(`ERROR: refusing to approve ${where}: the head moved to ${now.commit || '?'} after ${tested.commit} was tested; start a fresh run`);}
+    if (now.targetBranch !== tested.base) {fail(`ERROR: refusing to approve ${where}: the PR now targets ${now.targetBranch || '?'}, not ${tested.base}; start a fresh run`);}
+    approvalGate(where, now);
+  }
+
   if (ctx.kind === 'github') {
+    // The reviews API takes the commit, so a push that lands now is not approved.
     gh(command.slice(1));
-    console.log(`OK: approved ${where}${pr.url ? `: ${pr.url}` : ''}`);
+    console.log(`OK: approved ${where} at ${tested.commit}${pr.url ? `: ${pr.url}` : ''}`);
     return;
   }
 

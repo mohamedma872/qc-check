@@ -413,7 +413,7 @@ function makeHost(port) {
   fs.writeFileSync(hook, HOOK);
   const sessionFile = path.join(dir, 'session.json');
   fs.writeFileSync(sessionFile, JSON.stringify({
-    sessionId: 'S1', profile: 'android', platform: 'android', flavor: 'staging',
+    sessionId: 'S1', profile: 'android', platform: 'android', flavor: 'staging', env: 'staging',
     host: '127.0.0.1', port, serial: 'emulator-5554',
   }));
   return { dir, hook, sessionFile, spawnLog: path.join(dir, 'spawn.log') };
@@ -454,7 +454,7 @@ async function endToEnd() {
   };
 
   try {
-    await check('rapid-tap sends both taps in one request and refuses production', async () => {
+    await check('rapid-tap sends both taps in one request and refuses production, now or when the session was opened', async () => {
       const assert = require('node:assert/strict');
       const args = ['rapid-tap','--x','12','--y','44'];
       const r = await runDriver(host,args);
@@ -466,6 +466,17 @@ async function endToEnd() {
       assert.equal(actions.filter(a => a.type === 'pointerUp').length,2);
       const count = state.bodies.length;
       assert.notEqual((await runDriver(host,args,{QC_ENV:'production'})).status,0);
+      assert.equal(state.bodies.length,count);
+      // A session opened for production stays refused when QC_ENV is changed later.
+      const saved = fs.readFileSync(host.sessionFile, 'utf8');
+      fs.writeFileSync(host.sessionFile, JSON.stringify({ ...JSON.parse(saved), env: 'production' }));
+      const later = await runDriver(host,args,{QC_ENV:'staging'});
+      assert.notEqual(later.status,0);
+      assert.match(later.out,/protected environments/);
+      const { env: _env, ...old } = JSON.parse(saved);
+      fs.writeFileSync(host.sessionFile, JSON.stringify(old));
+      assert.match((await runDriver(host,args)).out,/Reconnect/);
+      fs.writeFileSync(host.sessionFile, saved);
       assert.equal(state.bodies.length,count);
     });
     await check('input --class --index --credential types the value via the request body only', async () => {
