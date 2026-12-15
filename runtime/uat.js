@@ -47,6 +47,10 @@ Usage
   uat.js start <KEY> [--title <t>] [--app <name>]
   uat.js qa <KEY> <status>                the QA sub-task status as Jira shows it
   uat.js criterion <KEY> <ID> --text <t> --source story|parent|field|comment|brd|figma
+  uat.js criteria <KEY> --jira | --from <ticket.md> [--replace] [--dry-run]
+                                          read list and Given/When/Then criteria from the
+                                          ticket and its parent (tracker.js get --with-parent),
+                                          no AI needed; prose is left for a person to read
   uat.js check <KEY> <ID> pass|fail|blocked --kind <kind> --title <t>
         [--criterion <ID>] [--evidence <file,file>] [--note <t>]
         [--locale <code>]   the language the app was in (default: the main language)
@@ -59,7 +63,9 @@ Usage
   uat.js status [--json]
   uat.js report                           write report.md, report.json and jira/<KEY>.md drafts
   uat.js dashboard                        rebuild dashboard.html
-  uat.js serve [--port 4780]              serve the live dashboard on 127.0.0.1
+  uat.js serve [--port 4780] [--record]   serve the live dashboard on 127.0.0.1; --record adds
+                                          a tester form at /record to log checks, issues and
+                                          screenshots from the browser, no command line
   uat.js publish <KEY> --yes              post the Jira draft (needs tracker.publish; approval first)
 
 Options
@@ -404,17 +410,29 @@ const TYPES = {
   '.pdf': 'application/pdf',
 };
 
-function createServer(dir) {
+// record: also serve the tester form (/record) and accept its saves (POST
+// /api/...), guarded by token. Without it the server is read-only.
+function createServer(dir, { record = false, token = '' } = {}) {
   const root = path.resolve(dir);
-  return http.createServer((req, res) => {
+  // eslint-disable-next-line global-require
+  const form = record ? require('./uat-form.js') : null;
+  const secret = record ? (token || form.newToken()) : '';
+  const server = http.createServer((req, res) => {
     let url;
     try { url = decodeURIComponent(new URL(req.url, 'http://127.0.0.1').pathname); } catch (_) { url = '/'; }
     const send = (code, type, body) => { res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store' }); res.end(body); };
-    if (req.method !== 'GET') return send(405, 'text/plain', 'read-only');
+    if (form && req.method === 'POST' && url.startsWith('/api/')) {
+      form.handleApi(req, res, { dir: root, token: secret, load }).catch(err => send(500, 'text/plain', err.message));
+      return undefined;
+    }
+    if (req.method !== 'GET') return send(405, 'text/plain', record ? 'not here' : 'read-only');
     try {
+      if (form && (url === '/record' || url === '/record.html')) {
+        return send(200, TYPES['.html'], form.renderForm(load(root), { token: secret }));
+      }
       if (url === '/' || url === '/index.html' || url === '/dashboard.html') {
         // eslint-disable-next-line global-require
-        return send(200, TYPES['.html'], require('./uat-dashboard.js').render(load(root), { dir: root, live: true }));
+        return send(200, TYPES['.html'], require('./uat-dashboard.js').render(load(root), { dir: root, live: true, record }));
       }
       const file = path.resolve(root, `.${url}`);
       const rel = path.relative(root, file);
@@ -427,6 +445,8 @@ function createServer(dir) {
       return send(500, 'text/plain', err.message);
     }
   });
+  server.recordToken = secret;
+  return server;
 }
 
 // ------------------------------------------------------------------ cli
@@ -639,6 +659,16 @@ function cmdLocale(args, deps) {
   return 0;
 }
 
+// The ticket and its parent as tracker.js writes them. Read-only: tracker.js
+// get never writes to Jira.
+function fetchTicketMarkdown(key) {
+  // eslint-disable-next-line global-require
+  const cp = require('child_process');
+  const r = cp.spawnSync(process.execPath, [path.join(__dirname, 'tracker.js'), 'get', key, '--with-parent'], { encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`could not read ${key} from Jira: ${String(r.stderr || r.stdout || '').trim() || `exit ${r.status}`}`);
+  return r.stdout;
+}
+
 function main(argv, deps = {}) {
   const args = parseArgv(argv);
   const cmd = args._[0];
@@ -659,8 +689,12 @@ function main(argv, deps = {}) {
   if (cmd === 'serve') {
     load(dir);
     const port = Number(args.port) || 4780;
-    const server = createServer(dir);
-    server.listen(port, '127.0.0.1', () => out(`UAT dashboard: http://127.0.0.1:${server.address().port}/ (Ctrl-C to stop)`));
+    const record = args.record === true;
+    const server = createServer(dir, { record });
+    server.listen(port, '127.0.0.1', () => {
+      out(`UAT dashboard: http://127.0.0.1:${server.address().port}/ (Ctrl-C to stop)`);
+      if (record) out(`Tester form:   http://127.0.0.1:${server.address().port}/record (saves results into ${dir}; this computer only)`);
+    });
     return null;
   }
   const p = load(dir);
@@ -698,6 +732,39 @@ function main(argv, deps = {}) {
       if (i >= 0) t.criteria[i] = entry; else t.criteria.push(entry);
       save(dir, p, `${t.key} criterion ${id}`);
       out(`OK: ${t.key} criterion ${id} (${t.criteria.length} in total)`);
+      return 0;
+    }
+    case 'criteria': {
+      const t = ticketOf(p, key);
+      let markdown;
+      let fromFile = '';
+      if (str(args.from)) {
+        fromFile = path.resolve(str(args.from));
+        markdown = fs.readFileSync(fromFile, 'utf8');
+      } else if (args.jira === true) {
+        markdown = (deps.fetchTicket || fetchTicketMarkdown)(t.key);
+      } else {
+        throw new Error('criteria needs --jira (read the ticket through tracker.js) or --from <ticket.md>');
+      }
+      // eslint-disable-next-line global-require
+      const C = require('./uat-criteria.js');
+      const found = C.extract(markdown);
+      out(C.format(t.key, found));
+      if (args['dry-run'] === true || !found.length) return found.length ? 0 : 4;
+      if (!fromFile) {
+        const saved = path.join(dir, 'tickets', `${t.key}.md`);
+        fs.mkdirSync(path.dirname(saved), { recursive: true });
+        fs.writeFileSync(saved, markdown);
+      }
+      if (args.replace === true) t.criteria = t.criteria.filter(c => !['story', 'parent', 'field'].includes(c.source));
+      let added = 0;
+      for (const c of found) {
+        if (t.criteria.some(x => x.id === c.id)) continue;
+        t.criteria.push({ id: c.id, text: c.text, source: c.source, imported: true });
+        added += 1;
+      }
+      save(dir, p, `${t.key}: ${added} criteria read from the ticket`);
+      out(`OK: ${t.key} ${added} added, ${found.length - added} already there (${t.criteria.length} in total)`);
       return 0;
     }
     case 'check': {

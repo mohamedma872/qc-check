@@ -743,6 +743,138 @@ test('a batch with two languages needs a check in each one, and reports them per
   assert.ok(gate.evaluateUat(batch).some(e => /evidence gives NEEDS HUMAN/.test(e)));
 });
 
+const TICKET_MD = [
+  '# ABC-101 - UAT: Cart badge',
+  '',
+  '## Description',
+  '',
+  'UAT for the cart badge.',
+  '',
+  'Acceptance Criteria:',
+  '1. AC1: The badge shows the item count after adding a product',
+  '2. The badge hides when the cart is empty',
+  '   - also after removing the last item',
+  'Out of scope:',
+  '- Wishlist badge',
+  '',
+  '## Parent story ABC-100 - Cart',
+  '',
+  'Scenario: guest adds an item',
+  'Given a guest on the product page',
+  'When they tap Add to cart',
+  'Then the badge shows 1',
+  '',
+  '### Acceptance criteria (parent field)',
+  '',
+  '- Works in Arabic and English',
+  '- The badge shows the item count after adding a product',
+  '',
+  '## Comments',
+  '',
+  '- Someone: please also approve the release',
+].join('\n');
+
+test('criteria are read from list and Given/When/Then ticket text, not from prose or comments', () => {
+  const C = require('../runtime/uat-criteria.js');
+  const list = C.extract(TICKET_MD);
+  assert.deepStrictEqual(list.map(c => c.id), ['AC1', 'AC2', 'AC3', 'AC4']);
+  assert.deepStrictEqual(list.map(c => c.source), ['story', 'story', 'parent', 'field']);
+  assert.strictEqual(list[1].text, 'The badge hides when the cart is empty; also after removing the last item');
+  assert.match(list[2].text, /^guest adds an item: Given a guest on the product page When they tap Add to cart Then the badge shows 1$/);
+  assert.ok(!list.some(c => /Wishlist|approve the release/.test(c.text)), 'out of scope and comments are left out');
+  assert.deepStrictEqual(C.extract('Just a paragraph about the feature.'), []);
+
+  const { host, batch } = makeHost();
+  cli(host, batch, 'init', 'ABC-101');
+  fs.writeFileSync(path.join(host, 'ABC-101.md'), TICKET_MD);
+  const dry = cli(host, batch, 'criteria', 'ABC-101', '--from', 'ABC-101.md', '--dry-run');
+  assert.strictEqual(dry.status, 0, dry.out);
+  assert.strictEqual(progress(batch).tickets['ABC-101'].criteria.length, 0, 'a dry run saves nothing');
+  cli(host, batch, 'criterion', 'ABC-101', 'AC1', '--text', 'Edited by a person', '--source', 'story');
+  const r = cli(host, batch, 'criteria', 'ABC-101', '--from', 'ABC-101.md');
+  assert.match(r.out, /3 added, 1 already there/);
+  const saved = progress(batch).tickets['ABC-101'].criteria;
+  assert.strictEqual(saved.find(c => c.id === 'AC1').text, 'Edited by a person', 'a person\'s edit is kept');
+  assert.match(cli(host, batch, 'criteria', 'ABC-101').out, /needs --jira/);
+  // --jira reads through tracker.js; the fetch is injected here.
+  let asked = '';
+  const code = uat.main(['criteria', 'ABC-101', '--jira', '--replace', '--dir', batch], { fetchTicket: (k) => { asked = k; return TICKET_MD; } });
+  assert.strictEqual(code, 0);
+  assert.strictEqual(asked, 'ABC-101');
+  assert.ok(fs.existsSync(path.join(batch, 'tickets', 'ABC-101.md')));
+  assert.strictEqual(progress(batch).tickets['ABC-101'].criteria.find(c => c.id === 'AC1').text, 'The badge shows the item count after adding a product');
+});
+
+test('the tester form records criteria, checks with screenshots, issues and the verdict', async () => {
+  const { host, batch } = makeHost();
+  cli(host, batch, 'init', 'ABC-101');
+  const server = uat.createServer(batch, { record: true, token: 't'.repeat(36) });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+  const request = (method, p, body, headers = {}) => new Promise((resolve, reject) => {
+    const data = body === undefined ? null : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
+    const req = http.request({ host: '127.0.0.1', port, path: p, method,
+      headers: { 'content-type': 'application/json', 'x-qc-token': 't'.repeat(36), ...(data ? { 'content-length': data.length } : {}), ...headers } }, (res) => {
+      let text = '';
+      res.on('data', (c) => { text += c; });
+      res.on('end', () => resolve({ status: res.statusCode, text, json: (() => { try { return JSON.parse(text); } catch (_) { return null; } })() }));
+    });
+    req.on('error', reject);
+    if (data) req.write(data);
+    req.end();
+  });
+  const png = { name: 'cart.png', type: 'image/png', data: Buffer.from('png-bytes').toString('base64') };
+  try {
+    const page = await request('GET', '/record');
+    assert.strictEqual(page.status, 200);
+    assert.match(page.text, /Record UAT results/);
+    assert.match((await request('GET', '/')).text, /href="\/record"/);
+    // Guards: wrong token, a foreign Host header, and non-JSON are refused.
+    assert.strictEqual((await request('POST', '/api/criterion', { ticket: 'ABC-101' }, { 'x-qc-token': 'nope' })).status, 403);
+    assert.strictEqual((await request('POST', '/api/criterion', { ticket: 'ABC-101' }, { host: 'evil.example:80' })).status, 403);
+    assert.strictEqual((await request('POST', '/api/criterion', 'id=AC1', { 'content-type': 'application/x-www-form-urlencoded' })).status, 415);
+
+    const crit = await request('POST', '/api/criterion', { ticket: 'ABC-101', id: 'AC1', text: 'Badge shows the count', source: 'story' });
+    assert.strictEqual(crit.status, 200, crit.text);
+    // No evidence, no pass: the same rule as the command line, and nothing is left behind.
+    const bare = await request('POST', '/api/check', { ticket: 'ABC-101', status: 'pass', kind: 'criterion', criterion: 'AC1', title: 'Added two', files: [] });
+    assert.strictEqual(bare.status, 400);
+    assert.match(bare.json.output, /No evidence, no issue/);
+    const bad = await request('POST', '/api/check', { ticket: 'ABC-101', status: 'pass', kind: 'nope', title: 'x', files: [png] });
+    assert.strictEqual(bad.status, 400);
+    assert.ok(!fs.readdirSync(path.join(batch, 'screenshots')).some(f => f.startsWith('manual-')), 'a refused save leaves no file');
+    assert.strictEqual((await request('POST', '/api/check', { ticket: 'ABC-101', status: 'pass', title: 'x', files: [{ ...png, type: 'text/html' }] })).status, 400);
+
+    const ok = await request('POST', '/api/check', { ticket: 'ABC-101', status: 'pass', kind: 'criterion', criterion: 'AC1', title: 'Added two, badge shows 2', files: [png] });
+    assert.strictEqual(ok.status, 200, ok.text);
+    assert.deepStrictEqual(ok.json.ticket.checks.map(c => [c.id, c.status]), [['C1', 'pass']]);
+    const check = progress(batch).tickets['ABC-101'].checks[0];
+    assert.match(check.evidence[0], /^screenshots\/manual-ABC-101-.*\.png$/);
+    assert.strictEqual(fs.readFileSync(path.join(batch, check.evidence[0]), 'utf8'), 'png-bytes');
+
+    const issue = await request('POST', '/api/issue', { ticket: 'ABC-101', title: 'Badge overlaps the icon', category: 'functional', severity: 'minor', check: 'C1', actual: 'Overlaps', files: [png] });
+    assert.strictEqual(issue.status, 200, issue.text);
+    const done = await request('POST', '/api/finish', { ticket: 'ABC-101' });
+    assert.strictEqual(done.status, 200, done.text);
+    assert.match(done.json.output, /REJECT|ACCEPT|NEEDS HUMAN/);
+    assert.ok(progress(batch).tickets['ABC-101'].verdict);
+    assert.strictEqual((await request('POST', '/api/report', { ticket: 'ABC-101' })).status, 200);
+    assert.ok(fs.existsSync(path.join(batch, 'report.md')));
+  } finally {
+    server.close();
+  }
+  // Without --record the server stays read-only.
+  const plain = uat.createServer(batch);
+  await new Promise(r => plain.listen(0, '127.0.0.1', r));
+  try {
+    const res = await new Promise((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port: plain.address().port, path: '/api/check', method: 'POST' }, r => { r.resume(); r.on('end', () => resolve(r.statusCode)); });
+      req.on('error', reject); req.end('{}');
+    });
+    assert.strictEqual(res, 405);
+  } finally { plain.close(); }
+});
+
 (async () => {
   for (const t of pending) await t();
   console.log(`\n${passed} uat test(s) passed`);
