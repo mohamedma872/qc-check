@@ -49,7 +49,7 @@ raised under **Needs a person**. Criteria never come from the app's code.
 | Node 18 or newer | `node --version` |
 | qc-check | `curl -fsSL https://raw.githubusercontent.com/mohamedma872/qc-check/main/install.sh \| sh` (see [SETUP.md](SETUP.md)) |
 | An AI agent | Claude Code or Codex, installed and signed in |
-| Appium | `npm i -g appium && appium driver install uiautomator2`, then start it with `appium` |
+| Appium | `npm i -g appium && appium driver install uiautomator2` (add `appium driver install xcuitest` for iPhones and simulators), then start it with `appium` on the computer the phones are plugged into |
 | Android tools | `adb`, from Android Studio or the Android SDK platform tools |
 | iOS (optional) | A Mac with Xcode, only for iPhones, iPads and simulators |
 
