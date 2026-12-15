@@ -65,5 +65,33 @@ try {
     pr.spec.revision=revision;
     assert.equal(spec.check(dir,pr).status,ref==='ABC-42'?'PASS':'BLOCKED');
   }
-  console.log('Spec creation, reuse across PR and sweep, evidence, drift and history passed');
+  // A PR run maps every requirement that cites its ticket, and any listed in scope.
+  {
+    const proot = fs.mkdtempSync(path.join(root,'scope-'));
+    fs.writeFileSync(path.join(proot,'BRD.md'),'Rules');
+    const r1 = {id:'R1',feature:'Cart',when:'Tap',expected:'One',status:'confirmed',refs:[{source:'T',location:'AC1'}]};
+    const r2 = {...r1,id:'R2',refs:[{source:'T',location:'AC2'}]};
+    const r3 = {...r1,id:'R3',refs:[{source:'B',location:'section 3'}]};
+    const saved = spec.publish(proot,{parent:null,sources:[{id:'T',kind:'ticket',ref:'ABC-7',version:'1'},
+      {id:'B',kind:'brd',ref:'BRD',file:'BRD.md',version:'1'}],requirements:[r1,r2,r3]});
+    const pdir = fs.mkdtempSync(path.join(root,'pin-'));
+    const st = {ticket:'ABC-7',approvedCoverage:{rows:{'case-1':['phone']}}};
+    const req = extra=>fs.writeFileSync(path.join(pdir,'requirements.json'),JSON.stringify({revision:saved.revision,coverage:{R1:['case-1']},...extra}));
+    req({});
+    assert.throws(()=>spec.pin(proot,{dir:pdir,ticket:'ABC-7'},st),/in-scope requirement to a test case: R2/);
+    req({coverage:{R1:['case-1'],R2:['case-1']},scope:['R3']});
+    assert.throws(()=>spec.pin(proot,{dir:pdir,ticket:'ABC-7'},st),/R3/);
+    req({coverage:{R1:['case-1'],R2:['case-1'],R3:['case-1']},scope:['R3']});
+    spec.pin(proot,{dir:pdir,ticket:'ABC-7'},st);
+    // A cited file that cannot be read blocks instead of counting as unchanged.
+    fs.rmSync(path.join(proot,'BRD.md'));
+    assert.equal(spec.inspect(proot).status,'BLOCKED');
+    assert.deepEqual(spec.inspect(proot).unavailable,['B']);
+    assert.throws(()=>spec.pin(proot,{dir:pdir,ticket:'ABC-7'},st),/Cannot read cited source/);
+    // A lock left by a process that is gone does not block the next publish.
+    fs.writeFileSync(path.join(proot,'.qc-spec','writing.lock'),JSON.stringify({pid:999999999,at:Date.now()}));
+    assert.equal(spec.locked(proot,()=>'ran'),'ran');
+    assert.ok(!fs.existsSync(path.join(proot,'.qc-spec','writing.lock')));
+  }
+  console.log('Spec creation, reuse across PR and sweep, evidence, drift, scope, locks and history passed');
 } finally { fs.rmSync(root,{recursive:true,force:true}); }

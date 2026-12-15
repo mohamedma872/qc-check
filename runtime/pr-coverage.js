@@ -1,13 +1,16 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 function read(dir, file) {
   try { return JSON.parse(fs.readFileSync(path.join(dir,file),'utf8')); } catch { return null; }
 }
 
 // Snapshot the approved rows before their progress cells start changing.
-function cases(dir) {
+// fingerprints holds a hash of each row's own text (everything but the device
+// lane cells, which track progress), so editing an approved case is caught.
+function cases(dir, fingerprints) {
   const rows = {};
   let columns = [];
   for (const line of fs.readFileSync(path.join(dir,'plan.md'),'utf8').split(/\r?\n/)) {
@@ -25,6 +28,10 @@ function cases(dir) {
       !/^(n\/a|-|—)$/i.test(cells[columns.indexOf(lane)]));
     if (!lanes.length) throw Error('No applicable device for '+id);
     rows[id] = lanes;
+    if (fingerprints) {
+      const text = cells.filter((_, i) => !['phone','tablet','ios'].includes(columns[i])).join('|');
+      fingerprints[id] = crypto.createHash('sha256').update(text.replace(/\s+/g,' ')).digest('hex');
+    }
   }
   if (!Object.keys(rows).length) throw Error('No numbered test cases in plan.md');
   return rows;
@@ -33,9 +40,19 @@ function cases(dir) {
 function capture(dir, state, cfg) {
   const target = read(dir,'pr-target.json');
   if (!target?.commit) throw Error('Missing PR commit');
-  const rows = cases(dir);
-  state.approvedCoverage = {rows, commit:target.commit, backend:cfg.backend.enabled,
-    flavor:process.env.QC_FLAVOR || cfg.app.flavors?.[state.env] && state.env || cfg.app.defaultFlavor};
+  const fingerprints = {};
+  const rows = cases(dir, fingerprints);
+  state.approvedCoverage = {rows, fingerprints, commit:target.commit, backend:cfg.backend.enabled,
+    flavor:builtFlavor(dir, target) || process.env.QC_FLAVOR ||
+      cfg.app.flavors?.[state.env] && state.env || cfg.app.defaultFlavor};
+}
+
+// The flavor an install of this commit already used (build.js --flavor wins
+// over the environment's default), so a valid install is not refused later.
+function builtFlavor(dir, target) {
+  const flavors = ['android','ios'].map(os => read(dir,'install-'+os+'.json'))
+    .filter(r => r && r.sha === target.commit && r.runId === target.runId && r.flavor).map(r => r.flavor);
+  return new Set(flavors).size === 1 ? flavors[0] : '';
 }
 
 function validate(dir, state, summary) {
@@ -50,7 +67,11 @@ function validate(dir, state, summary) {
   const phases = state.phases || {};
   const lanes = new Set(['phone']);
   let current = {};
-  try { current = cases(dir); } catch (e) { errors.push(e.message); }
+  const prints = {};
+  try { current = cases(dir, prints); } catch (e) { errors.push(e.message); }
+  if (!approved.fingerprints) errors.push('Approved plan has no case fingerprints. Approve the plan again');
+  else for (const id of Object.keys(approved.rows))
+    if (prints[id] && approved.fingerprints[id] !== prints[id]) errors.push('Approved case changed after approval: '+id);
   const plan = read(dir,'concurrency.json');
   if (plan?.iosChanged) lanes.add('ios');
   for (const [id, devices] of Object.entries({...current,...approved.rows})) {

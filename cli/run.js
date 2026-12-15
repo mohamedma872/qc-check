@@ -553,7 +553,9 @@ async function run(args) {
   }
 
   process.exitCode = result.code;
-  if (headless && ['pr','sweep','uat'].includes(target.mode) && !result.code && runs.writeSummary(theRun).verdict !== 'PASS') {
+  // Any run that does not end in PASS exits 1, interactive or headless, so a
+  // script or CI step wrapping qc-check sees the verdict either way.
+  if (['pr','sweep','uat'].includes(target.mode) && !result.code && runs.writeSummary(theRun).verdict !== 'PASS') {
     process.exitCode = 1;
   }
 }

@@ -74,8 +74,15 @@ function openRun({ ticket, env = config.activeEnv(), fresh = false } = {}) {
   }
   const created = !id;
   if (!id) {
-    id = newRunId();
-    for (let i = 1; fs.existsSync(path.join(root, id)); i++) id = newRunId() + '-' + i;
+    // Claim the folder with a non-recursive mkdir: it fails with EEXIST when
+    // another run took the same id first, so two runs never share a folder.
+    fs.mkdirSync(root, { recursive: true });
+    const base = newRunId();
+    for (let i = 0; ; i++) {
+      const candidate = i ? `${base}-${i}` : base;
+      try { fs.mkdirSync(path.join(root, candidate)); id = candidate; break; }
+      catch (e) { if (e.code !== 'EEXIST') throw e; }
+    }
   }
 
   const run = runInfo(ticket, env, id);

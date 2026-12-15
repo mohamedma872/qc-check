@@ -370,6 +370,9 @@ async function cmdConnect(opts) {
     profile: platform,
     platform: basePlatform,
     flavor: flavor || cfg.app.defaultFlavor,
+    // The environment the session was opened for: guards like rapid-tap check
+    // it as well as the current QC_ENV, so a later shell cannot switch it off.
+    env: config().activeEnv(),
     host,
     port,
     // The adb serial every adb call of this session targets (Android).
@@ -405,8 +408,9 @@ async function cmdDisconnect() {
 }
 
 async function rapidTap(opts) {
-  const {sessionId, platform, flavor} = loadSession();
-  if (config().isProtectedEnv(config().activeEnv()) || (flavor && config().isProtectedEnv(flavor))) {
+  const {sessionId, platform, flavor, env} = loadSession();
+  if (!env) {throw Error('This session does not record its environment. Reconnect (node qc/driver.js connect) before rapid taps');}
+  if ([env, config().activeEnv(), flavor].some(name => name && config().isProtectedEnv(name))) {
     throw Error('Rapid taps are disabled on protected environments');
   }
   const point = await resolvePoint(sessionId, platform, opts);

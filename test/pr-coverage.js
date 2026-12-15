@@ -41,9 +41,24 @@ try {
   save('plan.md',plan.split('| TC2')[0]);
   assert.equal(check(),'BLOCKED');
   save('plan.md',plan);
+  // Editing an approved case's steps or expected result blocks; progress cells do not.
+  save('plan.md',plan.replace('| tap | One |','| tap twice | Two |'));
+  assert.equal(check(),'BLOCKED');
+  assert.ok(validate(dir,state,summary).errors.includes('Approved case changed after approval: case-1'));
+  save('plan.md',plan.replace('| TC1 | Add | tap | One | pending | pending |','| TC1 | Add | tap | One | pass | pass |'));
+  assert.equal(check(),'PASS');
+  save('plan.md',plan);
   save('install-ios.json',{...install,platform:'ios',sha:'other'});
   assert.equal(check(),'BLOCKED');
   save('install-ios.json',{...install,platform:'ios'});
+  // A build made with an explicit flavor is the flavor that gets approved.
+  {
+    const other = {...state, approvedCoverage:undefined};
+    for (const platform of ['ios','android']) save('install-'+platform+'.json',{...install,platform,flavor:'qa'});
+    capture(dir,other,{backend:{enabled:true},app:{flavors:{stage:{}},defaultFlavor:'stage'}});
+    assert.equal(other.approvedCoverage.flavor,'qa');
+    for (const platform of ['ios','android']) save('install-'+platform+'.json',{...install,platform});
+  }
   const spec = require('../runtime/spec');
   const saved = spec.publish(dir,{parent:null,sources:[{id:'A',kind:'ticket',ref:'ABC-1',version:'1'}],
     requirements:[{id:'R1',feature:'Cart',when:'Tap',expected:'One',status:'confirmed',refs:[{source:'A',location:'AC1'}]}]});

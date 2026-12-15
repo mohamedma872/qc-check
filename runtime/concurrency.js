@@ -1,6 +1,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const rules = [
   ['repeat', /on(?:Tap|Press|Click|Submit)|submit|addToCart|placeOrder/i, 'Repeat the action while pending. Verify the agreed number of writes and resulting state.'],
@@ -23,10 +24,10 @@ function discover(diff) {
       if (!/\.(dart|[jt]sx?|swift|kt[s]?|java|mm?|cs|vue)$/i.test(file) ||
           /(^|\/)(__tests__|tests?|integration_test)\/|(_test|\.spec|\.test|\.g|\.freezed)\./i.test(file)) file = null;
     } else if (file && /^[+ -]/.test(line) && !line.startsWith('--- ')) {
-      for (const [id, re, task] of rules) if (re.test(line)) {
-        const item = cases.get(id) || { id, task, files: [], attempts: [] };
-        if (!item.files.includes(file)) item.files.push(file);
-        cases.set(id, item);
+      // One case per rule and file: two payment flows need their own trials.
+      for (const [rule, re, task] of rules) if (re.test(line)) {
+        const id = `${rule}:${file}`;
+        if (!cases.has(id)) cases.set(id, { id, rule, task, files: [file], attempts: [] });
       }
     }
   }
@@ -35,11 +36,38 @@ function discover(diff) {
 function read(dir, name) {
   try { return JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { return null; }
 }
+// A unique temp name per write, so two writers never share one .tmp file.
 function save(dir, name, data) {
   const dest = path.join(dir, name);
-  fs.writeFileSync(dest + '.tmp', JSON.stringify(data, null, 2) + '\n');
-  fs.renameSync(dest + '.tmp', dest);
+  const tmp = `${dest}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n');
+  fs.renameSync(tmp, dest);
 }
+// Serialises read-modify-write on the run folder across processes. The lock
+// records its owner, and one left by a process that died is taken over.
+function withLock(dir, fn, { staleMs = 120000, waitMs = 10000 } = {}) {
+  const lock = path.join(dir, 'concurrency.lock');
+  const until = Date.now() + waitMs;
+  for (;;) {
+    try {
+      fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() }), { flag: 'wx' });
+      break;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      if (lockIsStale(lock, staleMs)) { fs.rmSync(lock, { force: true }); continue; }
+      if (Date.now() > until) throw Error('Another QC command is updating concurrency.json. Try again.');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
+  try { return fn(); } finally { fs.rmSync(lock, { force: true }); }
+}
+function lockIsStale(lock, staleMs) {
+  let owner;
+  try { owner = JSON.parse(fs.readFileSync(lock, 'utf8')); } catch { return true; }
+  if (!owner || Date.now() - Number(owner.at || 0) > staleMs) return true;
+  try { process.kill(owner.pid, 0); return false; } catch (e) { return e.code === 'ESRCH'; }
+}
+function target(dir) { return read(dir, 'pr-target.json'); }
 function bind(run, pr) {
   const target = { number: String(pr.number), commit: pr.commit, base: pr.targetBranch, runId: run.id };
   const old = read(run.dir, 'pr-target.json');
@@ -62,6 +90,8 @@ function check(dir, expected) {
       plan.commit !== target.commit || plan.runId !== target.runId || plan.number !== target.number ||
       (expected && (String(expected.number) !== target.number || expected.commit !== target.commit)))
     return blocked('Missing or stale PR concurrency plan');
+  if (expected && expected.targetBranch !== undefined && expected.targetBranch !== target.base)
+    return blocked(`PR now targets ${expected.targetBranch || '?'}, but the evidence was taken against ${target.base || '?'}. Start a fresh run`);
   const counts = {};
   let issue = '';
   for (const c of plan.cases) {
@@ -78,10 +108,13 @@ function check(dir, expected) {
   if (!plan.review?.trim() || issue) return { ...blocked(issue || 'Impact review missing'), counts };
   return { status:'PASS', counts };
 }
-function main([cmd, id, status, file, ...notes]) {
+function main(argv) {
   const runs = require('./runs');
   const run = runs.currentRun();
   if (!run) throw Error('No active run');
+  return withLock(run.dir, () => update(runs, run, argv));
+}
+function update(runs, run, [cmd, id, status, file, ...notes]) {
   const dir = run.dir;
   const t = read(dir,'pr-target.json');
   if (!t || !/^[a-f0-9]{40,64}$/i.test(t.commit) || !t.base) throw Error('Save the PR first and fetch its commits');
@@ -98,9 +131,12 @@ function main([cmd, id, status, file, ...notes]) {
         const past = read(prev.dir,'concurrency.json');
         for (const c of past?.cases || []) {
           if (!c.attempts?.some(a => a.status === 'FAIL')) continue;
-          const match = cases.find(x => x.id === c.id);
-          if (match && !match.regression && (prev.ticket === run.ticket || match.files.some(f => c.files?.includes(f)))) match.regression = {run:prev.id, ticket:prev.ticket, task:c.task};
-          else if (!match && prev.ticket === run.ticket) cases.push({id:c.id, task:c.task, files:[], regression:{run:prev.id}, attempts:[]});
+          const rule = c.rule || String(c.id).split(':')[0];
+          const match = cases.find(x => x.id === c.id) ||
+            cases.find(x => x.rule === rule && x.files.some(f => c.files?.includes(f))) ||
+            (prev.ticket === run.ticket ? cases.find(x => x.rule === rule) : null);
+          if (match && !match.regression) match.regression = {run:prev.id, ticket:prev.ticket, task:c.task};
+          else if (!match && prev.ticket === run.ticket && !cases.some(x => x.id === c.id)) cases.push({id:c.id, rule, task:c.task, files:c.files || [], regression:{run:prev.id}, attempts:[]});
         }
       }
       const files = git('diff','--name-only','-z',base,t.commit,'--').split('\0');
@@ -130,7 +166,7 @@ function main([cmd, id, status, file, ...notes]) {
   console.log(JSON.stringify({plan,result},null,2));
   if (cmd === 'check' && result.status !== 'PASS') process.exitCode = 1;
 }
-module.exports = {bind, check, discover, evidence};
+module.exports = {bind, check, discover, evidence, save, target, withLock};
 if (require.main === module) {
   try { main(process.argv.slice(2)); } catch (e) { console.error(e.message); process.exitCode = 1; }
 }
