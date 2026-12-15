@@ -6,7 +6,10 @@ UAT verdict backed by evidence. In this mode the phase list of the main skill
 does not apply. Its rules on evidence, findings, resume and never inventing
 results still do.
 
-`qc/` is the installed runtime inside the host repo. The run folder is the
+`qc/` is the installed runtime inside the host folder: an app repository, or a
+plain folder a tester set up with `qc-check setup --uat` to run UAT on builds,
+with no source code. In a plain folder there is no code to read: judge the app
+on the device only. The run folder is the
 **batch folder**, named after the batch key (`UAT-ABC-101` for one ticket,
 `UAT-ABC-101-plus2-<hash>` for several). `qc/uat.js` owns its `progress.json`,
 rebuilds `dashboard.html` on every change and writes the report. Every command
@@ -37,6 +40,21 @@ never passwords, card numbers or tokens.
 the dashboard's first screen shows the same checklist. An item marked "when"
 is needed only when a ticket touches that area (checkout, services, pricing,
 Adjust): if a ticket needs it and it is missing, that check is `blocked`.
+
+Then prove every device runs the UAT build, before the first ticket:
+
+```
+node qc/uat.js builds
+```
+
+It reads the installed version on each connected phone, emulator or simulator,
+compares it with `builds` in `qc.uat.json` and saves `builds.json` in the batch
+folder as evidence. If it says NOT READY, do not start: add a `need` that names
+the device and the build it runs, and stop. Never install a build yourself
+unless the person gave you the file; then use
+`node qc/uat.js install --android <file.apk>` or `--ios <file.ipa>`. Real
+phones count as evidence the same way emulators do; say in the report which
+device each check ran on.
 
 ## 1. Fetch each ticket
 

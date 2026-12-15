@@ -76,6 +76,34 @@ function needsLogin(cfg) {
   return ['android', 'android_tablet', 'ios'].some((n) => devices[n] && devices[n].enabled === true);
 }
 
+
+// A connected device that runs another build than qc.uat.json names would
+// make every verdict meaningless, so the batch does not start. With no device
+// up yet (an emulator Appium boots, say) the agent checks it first instead.
+function uatBuildCheck(runtime, host, cfg, problems) {
+  const file = path.join(runtime, 'uat-builds.js');
+  if (!fs.existsSync(file)) return;
+  let result;
+  try {
+    const B = require(file);
+    const list = B.listDevices();
+    if (!list.devices.some((d) => d.state === 'device')) {
+      info('  NOTE     no phone or emulator is connected yet: the agent checks the build before the first ticket');
+      return;
+    }
+    const uat = require(path.join(runtime, 'uat-prereqs.js')).readUat(host).data || {};
+    result = B.checkBuilds({ cfg: { ...cfg, repoRoot: host }, uat, list });
+  } catch (err) {
+    info(`  NOTE     the installed build could not be checked: ${err.message}`);
+    return;
+  }
+  if (result.ok) ok('UAT build', result.rows.map((r) => `${r.device} ${r.installed}`).join(', '));
+  else {
+    for (const r of result.rows.filter((x) => !x.ok)) info(`  WRONG    ${r.platform} ${r.device}: ${r.why}`);
+    bad(problems, 'a connected device does not run the UAT build', 'install it with `node qc/uat.js install --android <file.apk>` (or from TestFlight or the Play test track), then check with `node qc/uat.js builds`');
+  }
+}
+
 function preflight(host, cfg, env, target) {
   const problems = [];
   heading('Preflight');
@@ -105,6 +133,7 @@ function preflight(host, cfg, env, target) {
         for (const i of pre.items.filter((x) => x.status === 'missing')) info(`  MISSING  ${i.label} (${i.owner}): ${i.detail}`);
         bad(problems, `${pre.missing.length} UAT prerequisite(s) missing`, 'fill them in qc.uat.json (see qc.uat.example.json), then check with `node qc/uat.js prereqs`');
       }
+      uatBuildCheck(runtime, host, cfg, problems);
     }
   }
   // A PR run tells the agent to use these two; an older install lacks them.

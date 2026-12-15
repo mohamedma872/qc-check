@@ -27,6 +27,14 @@ const HELP = `uat.js - UAT acceptance batches: progress, verdicts, dashboard, re
 
 Usage
   uat.js prereqs [--tickets A,B]          what must be provided before a run, and what is missing
+  uat.js devices [--save] [--android <id>] [--ios <id>]
+                                          connected phones, emulators and simulators; --save
+                                          writes them into qc.config.json
+  uat.js install [--android <file.apk>] [--ios <file.ipa|file.app>] [--device <id>]
+                                          install a build file on the connected devices, then
+                                          check the version (builds)
+  uat.js builds [--json]                  does every connected device run the build named in
+                                          qc.uat.json? Saved as builds.json in the batch folder
   uat.js init <A,B,...>                   start (or resume) the batch for these tickets
   uat.js start <KEY> [--title <t>] [--app <name>]
   uat.js qa <KEY> <status>                the QA sub-task status as Jira shows it
@@ -405,10 +413,58 @@ function cmdInit(args) {
   return 0;
 }
 
-function main(argv) {
+function cmdBuilds(cmd, args, deps) {
+  // eslint-disable-next-line global-require
+  const B = require('./uat-builds.js');
+  const exec = deps.exec || B.defaultExec;
+  const list = B.listDevices({ exec, platform: deps.platform || process.platform });
+  const cfg = deps.cfg || loadCfg();
+  if (cmd === 'devices') {
+    if (args.json) out(JSON.stringify(list, null, 2));
+    else out(B.formatDevices(list));
+    if (args.save !== true) return 0;
+    if (!cfg.configPath) throw new Error('no qc.config.json here: run qc-check setup --uat first');
+    const pick = B.chooseDevices(list, { android: str(args.android), ios: str(args.ios) });
+    for (const pr of pick.problems) out(`WARN: ${pr}`);
+    if (!Object.keys(pick.chosen).length) { out('NOT SAVED: no device to save'); return 1; }
+    for (const line of B.saveDevices(cfg.configPath, pick.chosen)) out(`OK: saved ${line}`);
+    if (pick.chosen.ios && pick.chosen.ios.kind === 'device') {
+      out('NOTE: a real iPhone needs your Apple team id in devices.ios.teamId to sign the test driver (WebDriverAgent)');
+    }
+    return pick.problems.length ? 1 : 0;
+  }
+  let installs = [];
+  if (cmd === 'install') {
+    const files = { android: str(args.android), ios: str(args.ios) };
+    if (!files.android && !files.ios) throw new Error('install needs --android <file.apk> and/or --ios <file.ipa|file.app>');
+    installs = B.installBuild({ files, list, only: str(args.device), exec });
+    for (const r of installs) out(`${r.ok ? 'OK:' : 'FAILED:'} ${r.platform}${r.device ? ` ${r.device}` : ''}: ${r.why}`);
+  }
+  // eslint-disable-next-line global-require
+  const uat = deps.uat || require('./uat-prereqs.js').readUat(cfg.repoRoot || process.cwd()).data || {};
+  const result = B.checkBuilds({ cfg, uat, list, exec });
+  result.installs = installs;
+  if (args.json) out(JSON.stringify(result, null, 2));
+  else out(B.formatBuilds(result));
+  const targets = [path.join(cfg.repoRoot || process.cwd(), (cfg.project && cfg.project.reportsDir) || 'qc-reports')];
+  try {
+    // eslint-disable-next-line global-require
+    const run = deps.runDir ? { dir: deps.runDir } : require('./runs.js').currentRun();
+    if (run && run.dir) targets.push(run.dir);
+  } catch (_) { /* no batch running */ }
+  for (const d of targets) {
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, 'builds.json'), `${JSON.stringify(result, null, 2)}\n`);
+  }
+  if (installs.some(r => !r.ok)) return 1;
+  return result.ok ? 0 : 4;
+}
+
+function main(argv, deps = {}) {
   const args = parseArgv(argv);
   const cmd = args._[0];
   if (!cmd || args.help || cmd === 'help') { out(HELP); return cmd ? 0 : 1; }
+  if (cmd === 'devices' || cmd === 'install' || cmd === 'builds') return cmdBuilds(cmd, args, deps);
 
   if (cmd === 'prereqs') {
     const result = prereqs(parseTickets(args.tickets));

@@ -13,6 +13,10 @@ verdict:
 - **REJECT:** a check failed, or a critical or major issue was found, with evidence.
 - **NEEDS HUMAN:** something is missing, blocked or waiting on a person.
 
+You don't need the app's source code. A plain folder on your computer, the
+build files (or the TestFlight or Play test build) and a connected phone or
+emulator are enough, so business and QA people can run it without a developer.
+
 The rule behind every verdict is **no evidence, no issue**. An issue without a
 screenshot, recording, log or other file from the run is not counted.
 
@@ -29,13 +33,14 @@ raised under **Needs a person**. Criteria never come from the app's code.
 
 ## Steps at a glance
 
-1. **Set up your machine once:** Node, qc-check, Appium, a device, Jira access and the app login (section 1).
-2. **Collect what each team provides** into `qc.uat.json` and `qc.funnels.json` (section 2).
-3. **Check readiness:** `node qc/uat.js prereqs` until it says Ready.
-4. **Run the batch:** `qc-check run uat ABC-101,ABC-102 --env uat`, adding `--brd` and `--figma` if you have them (section 4).
-5. **Watch and answer:** `node qc/uat.js serve`, and answer anything under Needs a person.
-6. **Read the results:** `report.md` and the dashboard, one verdict per ticket (section 5).
-7. **Post to Jira after approval:** `node qc/uat.js publish ABC-101 --yes` (section 6).
+1. **Set up once:** install the tools, make a UAT folder and run `qc-check setup --uat` in it (section 1).
+2. **Connect the devices and install the build:** `node qc/uat.js devices --save`, then `node qc/uat.js install` or install from TestFlight or the Play test track, then `node qc/uat.js builds` (section 1).
+3. **Collect what each team provides** into `qc.uat.json` and `qc.funnels.json` (section 2).
+4. **Check readiness:** `node qc/uat.js prereqs` until it says Ready.
+5. **Run the batch:** `qc-check run uat ABC-101,ABC-102 --env uat`, adding `--brd` and `--figma` if you have them (section 4).
+6. **Watch and answer:** `node qc/uat.js serve`, and answer anything under Needs a person.
+7. **Read the results:** `report.md` and the dashboard, one verdict per ticket (section 5).
+8. **Post to Jira after approval:** `node qc/uat.js publish ABC-101 --yes` (section 6).
 
 ## 1. Set up your machine (once per person)
 
@@ -45,14 +50,59 @@ raised under **Needs a person**. Criteria never come from the app's code.
 | qc-check | `curl -fsSL https://raw.githubusercontent.com/mohamedma872/qc-check/main/install.sh \| sh` (see [SETUP.md](SETUP.md)) |
 | An AI agent | Claude Code or Codex, installed and signed in |
 | Appium | `npm i -g appium && appium driver install uiautomator2`, then start it with `appium` |
-| A device or emulator | Connected and visible to `adb devices` (Android) or Xcode (iOS) |
+| Android tools | `adb`, from Android Studio or the Android SDK platform tools |
+| iOS (optional) | A Mac with Xcode, only for iPhones, iPads and simulators |
 
-Then, in a checkout of the app:
+Then make a folder for UAT. No app code is needed:
 
 ```bash
-qc-check setup     # writes qc.config.json and copies the runtime to qc/
-qc-check doctor    # repeat until it reports no problems
+mkdir shop-uat && cd shop-uat
+qc-check setup --uat   # asks for the app ids, devices and Jira; writes qc.config.json,
+                       # a blank qc.uat.json, sample qc.funnels.json and the runtime in qc/
 ```
+
+It asks for the app's Android package id and iOS bundle id (the mobile team
+knows them, for example `com.example.shop`). Run it again any time: it keeps
+what you filled in. A developer can run the same command inside the app's
+repository instead.
+
+### Devices: real phones, emulators and simulators
+
+| Device | What it needs |
+|---|---|
+| Android phone | Developer options and USB debugging on. Plug it in and accept "Allow USB debugging". `adb devices` must say `device`, not `unauthorized`. |
+| Android emulator | Started from Android Studio's Device Manager. |
+| iPhone or iPad | A Mac with Xcode. Plug it in, tap Trust, and turn on Developer Mode (Settings, Privacy & Security). Appium signs its test driver with an Apple developer team, so `setup --uat` asks for the team id. |
+| iOS simulator | A Mac with Xcode, and an `.app` build made for the simulator. |
+
+See what is connected, and save it for the runs:
+
+```bash
+node qc/uat.js devices          # every phone, emulator and simulator, with its id and OS
+node qc/uat.js devices --save   # saves one Android and one iOS device in qc.config.json
+node qc/uat.js devices --save --android R58N123ABC   # pick one when several are connected
+```
+
+### Install the UAT build
+
+| The build you have | How to install it |
+|---|---|
+| An `.apk` file | `node qc/uat.js install --android shop-uat.apk` (every connected Android device) |
+| An `.ipa` signed for your test phones (ad hoc, development or enterprise) | `node qc/uat.js install --ios shop-uat.ipa` |
+| A simulator `.app` | `node qc/uat.js install --ios Shop.app` |
+| TestFlight, the Play internal test track or Firebase App Distribution | Install it on the phone from that app, by hand |
+| An `.aab` file | It can't be installed directly: ask for an `.apk`, or use the Play test track |
+
+Then check that every connected device runs the build named in `qc.uat.json`
+(`builds.android`, `builds.ios`, for example `2.14.0 build 210`):
+
+```bash
+node qc/uat.js builds
+```
+
+`qc-check run uat` runs the same check and refuses to start when a connected
+device runs another build. To test the upgrade from the store build, install
+the store version first, from the store, and the UAT build over it.
 
 ### Jira access
 
@@ -86,12 +136,10 @@ This writes `qc.credentials.js` (gitignored, permissions 0600). In CI, set
 
 ## 2. What each team provides (before the batch)
 
-Copy the two example files to the repository root and fill them in:
-
-```bash
-cp qc.uat.example.json qc.uat.json
-cp qc.funnels.example.json qc.funnels.json
-```
+`qc-check setup --uat` wrote a blank `qc.uat.json` and a sample
+`qc.funnels.json` in your UAT folder. Fill them in. Filled-in examples are in
+the qc-check install folder (`~/.qc-check/qc.uat.example.json` and
+`~/.qc-check/qc.funnels.example.json`).
 
 `qc.uat.json` holds names and pointers only. Never put passwords, card numbers
 or tokens in it: write where they are kept, for example "QA vault entry 'UAT
@@ -284,5 +332,9 @@ required item first, so the agent doesn't stop to ask.
 | `set JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN` | Export the three variables in the shell that runs qc-check |
 | `appium is not answering` | Start Appium with `appium` |
 | `no usable credentials for uat` | Run `qc-check env credentials uat` |
+| `a connected device does not run the UAT build` | Install the build named in `qc.uat.json`, then run `node qc/uat.js builds` |
+| A phone shows `unauthorized` | Unlock it and accept "Allow USB debugging", then run `node qc/uat.js devices` again |
+| `INSTALL_FAILED_VERSION_DOWNGRADE` or `UPDATE_INCOMPATIBLE` | A newer build, or one signed with another key, is installed. Uninstall it from the phone first (this deletes the app's data) |
+| No iPhone listed | Use a Mac with Xcode, trust the computer on the phone and turn on Developer Mode |
 | A ticket ends NEEDS HUMAN | Read its reasons on the dashboard: usually missing criteria, a blocked check or an open question |
 | An issue is listed under "Not counted" | Its evidence file was deleted or moved. Restore the file and run `node qc/uat.js report` |

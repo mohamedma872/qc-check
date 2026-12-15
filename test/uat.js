@@ -385,6 +385,172 @@ test('publish needs --yes and a verdict', () => {
   assert.match(cli(host, batch, 'publish', 'ABC-101', '--yes').out, /no verdict/);
 });
 
+
+// ---------------------------------------------------------------- builds
+
+const builds = require('../runtime/uat-builds.js');
+const setupCli = require('../cli/setup.js');
+
+// A fake shell: each rule is [regex on "cmd args", result or fn(args)].
+function fakeExec(rules, calls = []) {
+  return (cmd, args) => {
+    const line = [cmd, ...args].join(' ');
+    calls.push(line);
+    for (const [re, res] of rules) {
+      if (re.test(line)) return typeof res === 'function' ? res(args) : { code: 0, out: '', err: '', ...res };
+    }
+    return { code: 1, out: '', err: `unexpected: ${line}` };
+  };
+}
+
+const ADB_LIST = 'List of devices attached\nR58N123ABC     device usb:1-1 product:a52 model:Galaxy_A52 device:a52 transport_id:1\nemulator-5554  device product:sdk model:sdk_gphone64 transport_id:2\nZX1G22  unauthorized usb:1-2 transport_id:3\n';
+const DUMPSYS = 'Packages:\n  Package [com.example.shop] (1a2b):\n    versionCode=210 minSdk=24 targetSdk=34\n    versionName=2.14.0\n';
+
+test('connected phones and emulators are listed with their kind and OS', () => {
+  const exec = fakeExec([[/^adb devices -l$/, { out: ADB_LIST }], [/getprop ro.build.version.release/, { out: '14\n' }]]);
+  const list = builds.listDevices({ exec, platform: 'linux' });
+  assert.deepStrictEqual(list.devices.map(d => [d.id, d.kind, d.state, d.name]), [
+    ['R58N123ABC', 'device', 'device', 'Galaxy A52'],
+    ['emulator-5554', 'emulator', 'device', 'sdk gphone64'],
+    ['ZX1G22', 'device', 'unauthorized', 'ZX1G22'],
+  ]);
+  assert.strictEqual(list.devices[0].os, 'Android 14');
+  assert.ok(list.notes.some(n => /Mac with Xcode/.test(n)));
+  assert.match(builds.formatDevices(list), /R58N123ABC[\s\S]*\(ready\)[\s\S]*unauthorized/);
+  const iphones = builds.parseDevicectl(JSON.stringify({ result: { devices: [
+    { identifier: 'X', hardwareProperties: { udid: '00008110-AAA', reality: 'physical', platform: 'iOS' }, deviceProperties: { name: 'QA iPhone', osVersionNumber: '18.2' }, connectionProperties: { tunnelState: 'connected' } },
+    { identifier: 'Y', hardwareProperties: { udid: 'SIM', reality: 'virtual', platform: 'iOS' } },
+  ] } }));
+  assert.deepStrictEqual(iphones.map(d => [d.id, d.kind, d.state, d.os]), [['00008110-AAA', 'device', 'device', 'iOS 18.2']]);
+  const sims = builds.parseSimctl(JSON.stringify({ devices: { 'com.apple.CoreSimulator.SimRuntime.iOS-18-2': [{ udid: 'S1', name: 'iPhone 16', state: 'Booted' }, { udid: 'S2', name: 'iPhone SE', state: 'Shutdown' }] } }));
+  assert.deepStrictEqual(sims.map(d => [d.id, d.kind, d.os]), [['S1', 'simulator', 'iOS 18.2']]);
+});
+
+test('devices --save writes the one connected phone per platform into the config', () => {
+  const host = fs.mkdtempSync(path.join(os.tmpdir(), 'qc-uat-dev-'));
+  const cfgFile = path.join(host, 'qc.config.json');
+  fs.writeFileSync(cfgFile, JSON.stringify({ devices: { android: { enabled: true, avd: 'Pixel_8' } }, app: { defaultFlavor: 'uat' } }));
+  const list = { devices: [
+    { platform: 'android', id: 'R58N123ABC', name: 'Galaxy A52', kind: 'device', state: 'device' },
+    { platform: 'android', id: 'emulator-5554', name: 'sdk', kind: 'emulator', state: 'device' },
+    { platform: 'ios', id: '00008110-AAA', name: 'QA iPhone', kind: 'device', state: 'device' },
+  ], notes: [] };
+  const two = builds.chooseDevices(list, {});
+  assert.ok(!two.chosen.android && two.chosen.ios);
+  assert.match(two.problems[0], /2 android devices[\s\S]*--android <id>/);
+  const pick = builds.chooseDevices(list, { android: 'R58N123ABC' });
+  assert.deepStrictEqual(pick.problems, []);
+  const saved = builds.saveDevices(cfgFile, pick.chosen);
+  assert.strictEqual(saved.length, 2);
+  const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+  assert.deepStrictEqual([cfg.devices.android.udid, cfg.devices.android.avd, cfg.devices.ios.udid, cfg.devices.ios.realDevice, cfg.devices.ios.enabled], ['R58N123ABC', '', '00008110-AAA', true, true]);
+  assert.strictEqual(cfg.app.defaultFlavor, 'uat', 'the rest of the config is kept');
+  assert.match(builds.chooseDevices(list, { ios: 'nope' }).problems.join(), /ios nope is not connected/);
+});
+
+test('the UAT build is checked on every connected device against qc.uat.json', () => {
+  assert.deepStrictEqual(builds.expectedFrom('2.14.0 build 210 from the UAT build channel'), { version: '2.14.0', build: '210', text: '2.14.0 build 210 from the UAT build channel' });
+  assert.deepStrictEqual(builds.expectedFrom('TestFlight 2.14.0 (210)').build, '210');
+  assert.strictEqual(builds.expectedFrom('').version, '');
+  const cfg = { app: { defaultFlavor: 'uat', flavors: { uat: { androidPackage: 'com.example.shop', iosBundleId: 'com.example.shop' } } } };
+  const list = { devices: [{ platform: 'android', id: 'R58N123ABC', name: 'Galaxy A52', kind: 'device', state: 'device' }], notes: [] };
+  const exec = fakeExec([[/dumpsys package com\.example\.shop/, { out: DUMPSYS }]]);
+  let r = builds.checkBuilds({ cfg, uat: { builds: { android: '2.14.0 build 210' } }, list, exec });
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.strictEqual(r.rows[0].installed, '2.14.0 (210)');
+  assert.match(builds.formatBuilds(r), /^OK: every connected device runs the UAT build/);
+  r = builds.checkBuilds({ cfg, uat: { builds: { android: '2.14.0 build 211' } }, list, exec });
+  assert.ok(!r.ok);
+  assert.match(r.rows[0].why, /installed build 210, expected 211/);
+  r = builds.checkBuilds({ cfg, uat: { builds: { android: '2.15.0' } }, list, exec });
+  assert.match(builds.formatBuilds(r), /NOT READY[\s\S]*installed 2\.14\.0, expected 2\.15\.0[\s\S]*qc\.uat\.json: 2\.15\.0/);
+  r = builds.checkBuilds({ cfg, uat: {}, list, exec });
+  assert.match(r.rows[0].why, /names no version/);
+  r = builds.checkBuilds({ cfg, uat: { builds: { android: '2.14.0' } }, list, exec: fakeExec([[/dumpsys/, { out: 'nothing' }]]) });
+  assert.match(r.rows[0].why, /not installed/);
+  r = builds.checkBuilds({ cfg: { app: { defaultFlavor: 'uat', flavors: {} } }, uat: { builds: { android: '2.14.0' } }, list, exec });
+  assert.match(r.rows[0].why, /set the Android package id/);
+  assert.ok(!builds.checkBuilds({ cfg, uat: {}, list: { devices: [], notes: [] }, exec }).ok, 'no device is never ready');
+});
+
+test('a build file is installed on the right devices, with plain reasons when it fails', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qc-uat-apk-'));
+  const apk = path.join(dir, 'shop-uat.apk');
+  const ipa = path.join(dir, 'shop-uat.ipa');
+  fs.writeFileSync(apk, 'apk');
+  fs.writeFileSync(ipa, 'ipa');
+  const list = { devices: [
+    { platform: 'android', id: 'A1', name: 'Phone 1', kind: 'device', state: 'device' },
+    { platform: 'android', id: 'A2', name: 'Phone 2', kind: 'device', state: 'device' },
+    { platform: 'android', id: 'A3', name: 'Phone 3', kind: 'device', state: 'unauthorized' },
+    { platform: 'ios', id: 'I1', name: 'QA iPhone', kind: 'device', state: 'device' },
+    { platform: 'ios', id: 'S1', name: 'iPhone 16', kind: 'simulator', state: 'device' },
+  ], notes: [] };
+  const calls = [];
+  const exec = fakeExec([
+    [/^adb -s A1 install/, { out: 'Performing Streamed Install\nSuccess\n' }],
+    [/^adb -s A2 install/, { code: 1, err: 'adb: failed to install x.apk: Failure [INSTALL_FAILED_VERSION_DOWNGRADE]' }],
+    [/devicectl device install app --device I1/, { out: 'App installed' }],
+  ], calls);
+  const res = builds.installBuild({ files: { android: apk, ios: ipa }, list, exec });
+  assert.deepStrictEqual(res.map(r => [r.id, r.ok]), [['A1', true], ['A2', false], ['I1', true], ['S1', false]]);
+  assert.match(res[1].why, /INSTALL_FAILED_VERSION_DOWNGRADE: a newer build is installed; uninstall it first/);
+  assert.match(res[3].why, /simulator takes an \.app/);
+  assert.ok(!calls.some(c => /A3/.test(c)), 'an unauthorized phone is left alone');
+  assert.ok(calls.includes(`adb -s A1 install -r ${apk}`));
+  const only = builds.installBuild({ files: { android: apk }, list, only: 'A1', exec });
+  assert.deepStrictEqual(only.map(r => r.id), ['A1']);
+  assert.match(builds.installBuild({ files: { android: path.join(dir, 'shop.aab') }, list, exec })[0].why, /not found/);
+  fs.writeFileSync(path.join(dir, 'shop.aab'), 'aab');
+  assert.match(builds.installBuild({ files: { android: path.join(dir, 'shop.aab') }, list, only: 'A1', exec })[0].why, /takes an \.apk/);
+  assert.match(builds.installBuild({ files: { ios: apk }, list, only: 'I1', exec })[0].why, /\.ipa signed for that device[\s\S]*TestFlight/);
+});
+
+test('uat.js builds saves builds.json in the reports folder and the batch', () => {
+  const { host, batch } = makeHost();
+  const cfg = { repoRoot: host, project: { reportsDir: 'qc-reports' }, app: { defaultFlavor: 'uat', flavors: { uat: { androidPackage: 'com.example.shop' } } } };
+  const exec = fakeExec([[/^adb devices -l$/, { out: 'List of devices attached\nR58N123ABC device model:Galaxy_A52\n' }], [/getprop/, { out: '14\n' }], [/dumpsys package/, { out: DUMPSYS }]]);
+  const lines = [];
+  const write = process.stdout.write;
+  process.stdout.write = (s) => { lines.push(String(s)); return true; };
+  let code;
+  try {
+    code = uat.main(['builds'], { exec, platform: 'linux', cfg, uat: { builds: { android: '2.14.0 build 210' } }, runDir: batch });
+  } finally {
+    process.stdout.write = write;
+  }
+  assert.strictEqual(code, 0, lines.join(''));
+  for (const f of [path.join(host, 'qc-reports', 'builds.json'), path.join(batch, 'builds.json')]) {
+    const saved = JSON.parse(fs.readFileSync(f, 'utf8'));
+    assert.ok(saved.ok && saved.rows[0].installed === '2.14.0 (210)');
+  }
+});
+
+test('setup --uat works in an empty folder and asks nothing about code', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qc-uat-setup-'));
+  const r = cp.spawnSync(process.execPath, [path.join(ROOT, 'bin', 'qc-check.js'), 'setup', '--uat', '--yes'], { cwd: dir, encoding: 'utf8', env: { ...process.env, PATH: path.dirname(process.execPath) } });
+  const text = `${r.stdout}${r.stderr}`;
+  assert.strictEqual(r.status, 0, text);
+  for (const f of ['qc.config.json', 'qc.uat.json', 'qc.funnels.json', path.join('qc', 'uat-builds.js')]) assert.ok(fs.existsSync(path.join(dir, f)), `${f} missing`);
+  assert.doesNotMatch(text, /codeMap|testCommand|translationsDir|androidActivity|stack not recognised/);
+  assert.match(text, /node qc\/uat\.js install --android <file\.apk>/);
+  const blank = JSON.parse(fs.readFileSync(path.join(dir, 'qc.uat.json'), 'utf8'));
+  assert.strictEqual(blank.builds.android, '');
+  assert.deepStrictEqual(blank.criticalJourneys, []);
+  assert.strictEqual(blank.analytics.funnelsFile, 'qc.funnels.json');
+  assert.doesNotMatch(blank._comment, /Copy to/);
+  const cfg = JSON.parse(fs.readFileSync(path.join(dir, 'qc.config.json'), 'utf8'));
+  assert.strictEqual(cfg.app.defaultFlavor, 'uat');
+  assert.strictEqual(cfg.backend.enabled, false);
+  assert.strictEqual(cfg.tracker.kind, 'jira');
+  // Run again after filling it in: the tester's qc.uat.json is kept.
+  fs.writeFileSync(path.join(dir, 'qc.uat.json'), '{"contact":"me"}');
+  const again = cp.spawnSync(process.execPath, [path.join(ROOT, 'bin', 'qc-check.js'), 'setup', '--uat', '--yes'], { cwd: dir, encoding: 'utf8', env: { ...process.env, PATH: path.dirname(process.execPath) } });
+  assert.strictEqual(again.status, 0, again.stderr);
+  assert.match(again.stdout, /kept {5}qc\.uat\.json/);
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'qc.uat.json'), 'utf8'), '{"contact":"me"}');
+});
+
 (async () => {
   for (const t of pending) await t();
   console.log(`\n${passed} uat test(s) passed`);

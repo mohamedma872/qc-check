@@ -849,6 +849,147 @@ function collectTodos(cfg, d) {
   return todos;
 }
 
+
+// ------------------------------------------------------------------- uat
+
+// `setup --uat` is for testers who run UAT on builds, often from a plain
+// folder with no app repository: it asks about the app ids, the devices and
+// Jira, and nothing about source code, build commands or unit tests.
+
+function uatBuilds() {
+  // eslint-disable-next-line global-require
+  return require(path.join(u.PKG_ROOT, 'runtime', 'uat-builds.js'));
+}
+
+// A blank copy of the example: same keys, no sample values, so nothing counts
+// as provided until a person fills it in.
+function blankLike(v, key) {
+  if (key === '_comment' || key === 'funnelsFile' || key === 'writeBack') return v;
+  if (Array.isArray(v)) return [];
+  if (isPlain(v)) {
+    const o = {};
+    for (const k of Object.keys(v)) o[k] = blankLike(v[k], k);
+    return o;
+  }
+  return typeof v === 'string' ? '' : v;
+}
+
+function writeUatFiles(host) {
+  const out = [];
+  const uatFile = path.join(host, 'qc.uat.json');
+  if (fs.existsSync(uatFile)) out.push('  kept     qc.uat.json');
+  else {
+    const example = JSON.parse(fs.readFileSync(path.join(u.PKG_ROOT, 'qc.uat.example.json'), 'utf8'));
+    const blank = blankLike(example);
+    blank._comment = String(blank._comment || '').replace(/\s*Copy to qc\.uat\.json\./, '');
+    fs.writeFileSync(uatFile, `${JSON.stringify(blank, null, 2)}\n`);
+    out.push('  wrote    qc.uat.json (blank: fill it in, see qc.uat.example.json in the guide)');
+  }
+  const funnels = path.join(host, 'qc.funnels.json');
+  if (fs.existsSync(funnels)) out.push('  kept     qc.funnels.json');
+  else {
+    fs.copyFileSync(path.join(u.PKG_ROOT, 'qc.funnels.example.json'), funnels);
+    out.push('  wrote    qc.funnels.json (sample funnels: match them to your event dictionary)');
+  }
+  return out;
+}
+
+function applyDevice(answers, chosen, platform) {
+  const d = chosen[platform];
+  if (!d) return;
+  if (platform === 'android') {
+    Object.assign(answers.devices.android, { enabled: true, udid: d.id, deviceName: d.name, avd: '' });
+  } else {
+    Object.assign(answers.devices.ios, { enabled: true, udid: d.id, deviceName: d.name, realDevice: d.kind === 'device' });
+  }
+}
+
+// The answers `setup --uat --yes` takes without asking.
+function uatDefaults(cfg, list) {
+  const env = Object.keys(cfg.app.flavors || {}).includes(cfg.app.defaultFlavor) ? cfg.app.defaultFlavor : 'uat';
+  const answers = {
+    app: { defaultFlavor: env, flavors: { [env]: { androidPackage: '', iosBundleId: '', ...((cfg.app.flavors || {})[env] || {}) } } },
+    // A UAT folder has no backend checks of its own; a repo keeps the ones it set.
+    backend: { defaultEnv: env, ...(((cfg.backend || {}).baseUrls || {})[env] ? {} : { enabled: false }) },
+    tracker: { kind: cfg.tracker.kind && cfg.tracker.kind !== 'none' ? cfg.tracker.kind : 'jira', rest: { enabled: true } },
+    devices: { android: {}, ios: {} },
+  };
+  const pick = uatBuilds().chooseDevices(list, {});
+  applyDevice(answers, pick.chosen, 'android');
+  applyDevice(answers, pick.chosen, 'ios');
+  return answers;
+}
+
+async function askUatQuestions(cfg, d, list) {
+  const answers = uatDefaults(cfg, list);
+  const env0 = answers.app.defaultFlavor;
+
+  u.heading('Step 1 of 4: the app');
+  answers.project = { name: await u.askWithDefault('App name', cfg.project.name || '') };
+  const env = await u.askWithDefault('Name for this UAT environment', env0) || env0;
+  const cur = answers.app.flavors[env0];
+  delete answers.app.flavors[env0];
+  answers.app.defaultFlavor = env;
+  answers.backend.defaultEnv = env;
+  answers.app.flavors[env] = {
+    androidPackage: await u.askWithDefault('Android package id (blank if you only test iOS)', cur.androidPackage || ''),
+    iosBundleId: await u.askWithDefault('iOS bundle id (blank if you only test Android)', cur.iosBundleId || ''),
+  };
+
+  u.heading('Step 2 of 4: devices');
+  u.info(uatBuilds().formatDevices(list));
+  for (const platform of ['android', 'ios']) {
+    const ready = list.devices.filter((x) => x.platform === platform && x.state === 'device');
+    if (ready.length < 2) continue;
+    const id = await u.askWithDefault(`Which ${platform} device? (id)`, ready[0].id);
+    const pick = uatBuilds().chooseDevices(list, { [platform]: id });
+    applyDevice(answers, pick.chosen, platform);
+  }
+  if (answers.devices.ios.realDevice) {
+    answers.devices.ios.teamId = await u.askWithDefault('Apple team id (signs the test driver on the iPhone)', cfg.devices.ios.teamId || '');
+  }
+  if (!list.devices.some((x) => x.state === 'device')) {
+    u.info('  nothing connected yet: connect a phone or start an emulator, then run `node qc/uat.js devices --save`');
+  }
+
+  u.heading('Step 3 of 4: Jira');
+  answers.tracker.site = await u.askWithDefault('Jira site (for example https://your-org.atlassian.net)', cfg.tracker.site || '');
+  u.info('  Jira sign-in is read from JIRA_BASE_URL, JIRA_EMAIL and JIRA_API_TOKEN in your shell. Nothing is saved here.');
+
+  u.heading('Step 4 of 4: agent');
+  if (d.claude && d.codex) {
+    const kind = await u.askWithDefault('Agent to drive the run (claude/codex)', cfg.agent.kind === 'codex' ? 'codex' : 'claude');
+    answers.agent = { kind: /^codex$/i.test(kind) ? 'codex' : 'claude' };
+  } else if (d.claude || d.codex) {
+    u.info(`  using ${d.claude ? 'claude' : 'codex'}, the only agent on PATH`);
+  } else {
+    u.info('  no agent CLI on PATH: install Claude Code (or Codex) before a run');
+  }
+  return answers;
+}
+
+function collectUatTodos(cfg, d, host) {
+  const todos = [];
+  const fl = (cfg.app.flavors || {})[cfg.app.defaultFlavor] || {};
+  if (!fl.androidPackage && !fl.iosBundleId) {
+    todos.push(`set the app's Android package id or iOS bundle id in ${u.CONFIG_FILE} (app.flavors.${cfg.app.defaultFlavor})`);
+  }
+  const a = cfg.devices.android;
+  const i = cfg.devices.ios;
+  if (!(a.enabled && (a.udid || a.avd)) && !(i.enabled && (i.udid || i.deviceName))) {
+    todos.push('connect a phone or start an emulator, then run `node qc/uat.js devices --save`');
+  }
+  if (i.enabled && i.realDevice && !i.teamId) {
+    todos.push('devices.ios.teamId is empty: a real iPhone needs your Apple team id to sign the test driver');
+  }
+  if (!d.claude && !d.codex) todos.push('install Claude Code (or Codex): the agent runs the batch');
+  const jira = ['JIRA_BASE_URL', 'JIRA_EMAIL', 'JIRA_API_TOKEN'].filter((k) => !process.env[k]);
+  if (jira.length) todos.push(`set ${jira.join(', ')} in your shell before a run`);
+  todos.push('fill in qc.uat.json, then check it with `node qc/uat.js prereqs`');
+  if (fs.existsSync(path.join(host, 'qc.funnels.json'))) todos.push('match the funnels in qc.funnels.json to your event dictionary');
+  return todos;
+}
+
 // -------------------------------------------------------------------- main
 
 function help() {
@@ -868,11 +1009,15 @@ Options
   --dir <path>   configure this repository instead of the current one
   --force        start from a fresh config instead of updating the existing one
   --yes          take every detected value and default, ask nothing
+  --uat          set up for UAT on builds: asks about the app ids, devices
+                 and Jira only, and writes qc.uat.json and qc.funnels.json.
+                 Works in an empty folder, with no app repository
   --help         show this help
 
 Examples
   qc-check setup
   qc-check setup --dir /path/to/app --yes
+  qc-check setup --uat          (in an empty folder, for testers)
 
 After setup
   qc-check doctor
@@ -961,7 +1106,7 @@ async function run(args = {}) {
   const force = Boolean(args.force);
   const interactive = u.isInteractive() && !args.yes;
 
-  u.heading('Repository');
+  u.heading(args.uat ? 'Folder' : 'Repository');
   u.info(`  configuring ${host}`);
 
   let existing = force ? null : u.readConfig(host);
@@ -984,9 +1129,16 @@ async function run(args = {}) {
     u.info(`  --force: starting from a fresh config, the existing ${u.CONFIG_FILE} is replaced`);
   }
 
-  u.heading('Detected');
+  const uat = Boolean(args.uat);
   const d = detect(host);
-  describeDetections(d);
+  const devices = uat ? uatBuilds().listDevices() : null;
+  if (uat) {
+    u.heading('Connected devices');
+    u.info(uatBuilds().formatDevices(devices));
+  } else {
+    u.heading('Detected');
+    describeDetections(d);
+  }
 
   // Detection first, then the user's existing values, so hand edits win.
   let cfg = u.deepMerge(baseConfig(), detectedConfig(d));
@@ -996,7 +1148,11 @@ async function run(args = {}) {
     cfg = u.deepMerge(cfg, keep);
   }
 
-  if (interactive) {
+  if (uat) {
+    // Code settings make no sense without a repository, so UAT setup leaves them out.
+    cfg = u.deepMerge(cfg, interactive ? await askUatQuestions(cfg, d, devices) : uatDefaults(cfg, devices));
+    if (!interactive) u.info('  not interactive: UAT defaults taken, see the TODOs below');
+  } else if (interactive) {
     const asked = await askQuestions(host, d, cfg);
     cfg = u.deepMerge(cfg, asked.answers);
     collectedCredentials = asked.credentials;
@@ -1035,11 +1191,23 @@ async function run(args = {}) {
 
   const copied = u.copyDir(path.join(u.PKG_ROOT, 'runtime'), path.join(host, u.RUNTIME_DIR));
   u.info(`  copied   ${copied} runtime file(s) to ${u.RUNTIME_DIR}/`);
+  if (uat) for (const line of writeUatFiles(host)) u.info(line);
 
-  const todos = collectTodos(cfg, d);
+  const todos = uat ? collectUatTodos(cfg, d, host) : collectTodos(cfg, d);
   if (todos.length) {
     u.heading('TODO: not detected, fill these in');
     for (const t of todos) u.info(`  - ${t}`);
+  }
+
+  if (uat) {
+    u.heading('Next steps');
+    u.info('  1. Add the test accounts:   qc-check env credentials <profile>   (names as in qc.uat.json accounts)');
+    u.info('  2. Install the UAT build:   node qc/uat.js install --android <file.apk> --ios <file.ipa>');
+    u.info('     (or install it from TestFlight or the Play test track, then: node qc/uat.js builds)');
+    u.info('  3. Check what is missing:   node qc/uat.js prereqs');
+    u.info('  4. Run the batch:           qc-check run uat ABC-101,ABC-102 --env ' + cfg.app.defaultFlavor);
+    u.info('');
+    return;
   }
 
   u.heading('Next steps');
@@ -1057,4 +1225,4 @@ async function run(args = {}) {
   u.info('');
 }
 
-module.exports = { run, help };
+module.exports = { run, help, blankLike, collectUatTodos, uatDefaults };

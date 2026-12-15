@@ -201,8 +201,15 @@ batch checks analytics funnels (`qc/funnel.js`, from a debug-only event tap or
 Firebase and Adjust verbose logs), the critical journeys the ticket touches,
 race conditions, and backward and forward compatibility for mobile.
 
-Before a batch, fill `qc.uat.json` from `qc.uat.example.json` and the funnels
-from `qc.funnels.example.json`; `node qc/uat.js prereqs` lists what is still
+Testers don't need the app's code: `qc-check setup --uat` in an empty folder
+asks only for the app ids, devices and Jira. `node qc/uat.js devices` finds the
+connected real phones, emulators and simulators, `node qc/uat.js install`
+installs an `.apk` or `.ipa` on them, and `node qc/uat.js builds` proves each
+one runs the UAT build (a run refuses to start otherwise; TestFlight and Play
+test builds are installed by hand and checked the same way).
+
+Before a batch, fill `qc.uat.json` (setup writes it blank; `qc.uat.example.json`
+shows filled-in values) and the funnels in `qc.funnels.json`; `node qc/uat.js prereqs` lists what is still
 missing and who provides it, and the run will not start without the required
 items. While it runs, `node qc/uat.js serve` shows the dashboard: run setup,
 counters, tickets with progress, what needs a person, what is running now, and
@@ -339,7 +346,7 @@ device and reports what it saw, which catches a different class of problem:
 
 | Command | What it does |
 |---------|--------------|
-| `qc-check setup` | Detect the project and write `qc.config.json`. `--yes` takes every detected value, `--force` starts fresh |
+| `qc-check setup` | Detect the project and write `qc.config.json`. `--yes` takes every detected value, `--force` starts fresh, `--uat` sets up a plain folder for UAT on builds |
 | `qc-check doctor` | Check every prerequisite and name the fix for what is missing |
 | `qc-check run <ticket>` | QC one ticket end to end (no argument: the ticket from the branch name) |
 | `qc-check run pr <n>` | QC a pull request (GitHub or Bitbucket Cloud) and the branch it merges |
