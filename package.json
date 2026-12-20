@@ -22,7 +22,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node test/smoke.js && node test/intake.js && node test/review.js && node test/driver.js && node test/scan.js && node test/perf.js && node test/concurrency.js && node test/pr-coverage.js && node test/spec.js && node test/funnel.js && node test/uat.js",
+    "test": "node test/smoke.js && node test/intake.js && node test/review.js && node test/driver.js && node test/scan.js && node test/perf.js && node test/concurrency.js && node test/pr-coverage.js && node test/spec.js && node test/funnel.js && node test/uat.js && node test/uat-funnels.js",
     "check:leaks": "node test/no-private-refs.js",
     "check": "npm run check:leaks && npm test && node test/quality-gate.js"
   },

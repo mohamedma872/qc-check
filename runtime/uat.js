@@ -22,6 +22,20 @@
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
+const flows = require('./uat-funnels');
+function matrix(t, dir) {
+  const rows = flows.rows(t, files => evidenceExists(dir, files));
+  const issues = flows.compare(rows.filter(r => r.business !== 'blocked'), t.flowDefs || []);
+  for (const r of rows) {
+    r.differences = issues.filter(s => s.endsWith(' ' + r.key));
+    if (r.differences.length) {
+      r.business = r.differences.some(s => !s.startsWith('Missing ')) ? 'fail' : 'blocked';
+      if (r.business === 'fail') r.verdict = 'REJECT';
+      else if (r.verdict !== 'REJECT') r.verdict = 'NEEDS HUMAN';
+    }
+  }
+  return rows;
+}
 
 const HELP = `uat.js - UAT acceptance batches: progress, verdicts, dashboard, report.
 
@@ -46,6 +60,8 @@ Usage
   uat.js init <A,B,...>                   start (or resume) the batch for these tickets
   uat.js start <KEY> [--title <t>] [--app <name>]
   uat.js qa <KEY> <status>                the QA sub-task status as Jira shows it
+  uat.js plan <KEY>                         show mandatory funnel rows
+  uat.js observe <KEY> --file <observation>  record one row from a batch JSON file
   uat.js criterion <KEY> <ID> --text <t> --source story|parent|field|comment|brd|figma
   uat.js criteria <KEY> --jira | --from <ticket.md> [--replace] [--dry-run]
                                           read list and Given/When/Then criteria from the
@@ -177,6 +193,11 @@ function evidenceExists(dir, list) {
 function computeVerdict(t, { dir, needs = [], languages = null } = {}) {
   const reject = [];
   const human = [];
+  if (t.flowRequired && !t.flowPlan?.length) human.push('Missing mandatory funnel plan');
+  for (const r of matrix(t, dir)) {
+    if (r.verdict === 'REJECT') reject.push(r.key + ' failed ' + r.differences.join(', '));
+    if (r.verdict === 'NEEDS HUMAN') human.push(r.key + ' incomplete ' + r.differences.join(', '));
+  }
   const usable = c => (c.status === 'blocked' ? true : evidenceExists(dir, c.evidence));
   for (const c of t.checks) {
     if (!usable(c)) human.push(`${c.id}: its evidence is missing on disk`);
@@ -344,6 +365,13 @@ function buildReport(dir, p) {
     for (const i of dropped) out.push(`- ${i.ticket} ${i.id}: ${i.title}`);
     out.push('');
   }
+  json.funnels = p.order.flatMap(k => matrix(p.tickets[k], dir));
+  if (json.funnels.length) {
+    out.push('## Funnel results', '', '| Ticket | Journey / platform / language | Business | Analytics | UI | Verdict | Differences |',
+      '|---|---|---|---|---|---|---|');
+    for (const r of json.funnels) out.push('| ' + [r.ticket, r.key, r.business, r.analytics, r.ui, r.verdict, r.differences.join(', ')].map(md).join(' | ') + ' |');
+    out.push('');
+  }
   return { markdown: `${out.join('\n')}\n`, json };
 }
 
@@ -503,6 +531,13 @@ function cmdInit(args) {
   try { p = load(dir); } catch (_) { p = emptyProgress(path.basename(path.dirname(path.dirname(dir))), process.env.QC_ENV || path.basename(path.dirname(dir))); }
   for (const k of tickets) {
     if (!p.tickets[k]) { p.tickets[k] = newTicket(k); p.order.push(k); }
+  }
+  const policy = path.join(dir, 'flow-policy.json');
+  if (fs.existsSync(policy)) {
+    const next = JSON.parse(fs.readFileSync(policy, 'utf8'));
+    if (p.flow && JSON.stringify(next) !== JSON.stringify(p.flow)) throw new Error('Funnel definitions changed. Start a fresh run.');
+    p.flow = next;
+    for (const k of tickets) p.tickets[k].flowRequired = true;
   }
   p.prereqs = pre;
   {
@@ -701,6 +736,41 @@ function main(argv, deps = {}) {
   const key = args._[1];
 
   switch (cmd) {
+    case 'plan': {
+      const t = ticketOf(p, key);
+      if (!p.flow) throw new Error('Start with qc-check run uat');
+      const locales = p.languages?.locales?.length ? p.languages.locales : ['default'];
+      const plan = flows.plan(t, p.flow, locales);
+      if (!plan.length) throw new Error('No applicable platforms');
+      if (t.flowPlan && t.flowPlan.map(r => r.key).join() !== plan.map(r => r.key).join()) throw new Error('Scope changed. Start a fresh run.');
+      t.flowPlan = t.flowPlan || plan;
+      t.flowDefs = p.flow.defs.filter(f => plan.some(r => r.id === f.id));
+      if (key === 'LOCAL_FLOW') {
+        for (const f of t.flowDefs) {
+          const id = 'journey:' + f.id;
+          if (!t.criteria.some(c => c.id === id) && f.journey?.length)
+            t.criteria.push({ id, text: JSON.stringify(f.journey), source: 'approved journey' });
+        }
+      }
+      save(dir, p, key + ' planned funnels');
+      out(JSON.stringify({ rows: t.flowPlan, definitions: t.flowDefs }, null, 2));
+      return 0;
+    }
+    case 'observe': {
+      const t = ticketOf(p, key);
+      const file = evidencePaths(dir, args.file, { required: true })[0];
+      const data = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+      const row = t.flowPlan?.find(r => r.key === data.key);
+      if (!row) throw new Error('Unknown row. Run plan first.');
+      const root = loadCfg().repoRoot || process.cwd();
+      const tokensFile = require('./uat-prereqs').readUat(root).data?.analytics?.adjustTokensFile;
+      const tokens = tokensFile ? JSON.parse(fs.readFileSync(path.resolve(root, tokensFile), 'utf8')) : {};
+      flows.record(dir, t, row, t.flowDefs.find(f => f.id === row.id), data, files =>
+        evidencePaths(dir, files.join(','), { required: files.length > 0 }), tokens.tokens || tokens);
+      save(dir, p, key + ' observed ' + row.key);
+      out(JSON.stringify(matrix(t, dir).find(r => r.key === row.key)));
+      return 0;
+    }
     case 'start': {
       const t = ticketOf(p, key);
       t.status = t.status === 'done' ? 'done' : 'running';
@@ -860,6 +930,9 @@ function main(argv, deps = {}) {
       return 0;
     }
     case 'report': {
+      for (const t of Object.values(p.tickets)) {
+        if (t.flowRequired && t.status === 'done') Object.assign(t, computeVerdict(t, { dir, needs: p.needs, languages: p.languages }));
+      }
       const unfinished = p.order.filter(k => p.tickets[k].status !== 'done');
       const json = writeReport(dir, p);
       save(dir, p, 'report written');
@@ -873,6 +946,7 @@ function main(argv, deps = {}) {
       return 0;
     }
     case 'publish': {
+      if (String(key).toUpperCase() === 'LOCAL_FLOW') throw new Error('Local funnels cannot publish');
       const t = ticketOf(p, key);
       if (args.yes !== true) throw new Error('publish writes to Jira: ask for approval first, then pass --yes');
       if (!t.verdict) throw new Error(`${t.key} has no verdict yet: run uat.js finish ${t.key}`);
