@@ -159,10 +159,13 @@ function readUat(root) {
 }
 
 // { ready, missing: [ids], items: [{ id, group, label, owner, scope, need, status, detail }] }
-function evaluate({ root, cfg = {}, tickets = [], env = process.env, envName = '' } = {}) {
+function evaluate({ root, webOnly = false, cfg = {}, tickets = [], env = process.env, envName = '' } = {}) {
   const uat = readUat(root);
   const ctx = { root, cfg, tickets, env, envName: envName || env.QC_ENV || '', uat: uat.data || {} };
-  const items = ITEMS.map(([g, id, label, owner, scope, need, check]) => {
+  const mobileOnly = ['uat-build','store-build','devices','analytics-capture','security-scan'];
+  if (tickets.length === 1 && tickets[0] === 'LOCAL_FLOW')
+    mobileOnly.push('accounts','otp','products','addresses','backend','feature-flags');
+  const items = ITEMS.filter(([, id]) => !webOnly || !mobileOnly.includes(id)).map(([g, id, label, owner, scope, need, check]) => {
     let r;
     if (id === 'jira-access' && tickets.length === 1 && tickets[0] === 'LOCAL_FLOW') r = { ok: true, detail: 'local funnel batch' };
     else try { r = check(ctx); } catch (err) { r = { ok: false, detail: err.message }; }

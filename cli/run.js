@@ -117,6 +117,9 @@ function preflight(host, cfg, env, target) {
   if (['pr','sweep'].includes(target?.mode) && !fs.existsSync(path.join(runtime,'spec.js'))) {
     bad(problems,'spec runtime missing','update the installed runtime with qc-check setup');
   }
+  const webOnly = !!target?.browser || target?.flow?.platforms?.every(require('../runtime/browser').isWeb);
+  if ((target?.browser || target?.flow?.browser) && !fs.existsSync(path.join(runtime,'browser.js')))
+    bad(problems, 'Browser runtime missing', 'Refresh with qc-check setup --uat');
   // A UAT batch needs its scripts, and every required prerequisite in qc.uat.json.
   if (target && target.mode === 'uat') {
     const missing = ['uat.js', 'uat-funnels.js', 'uat-dashboard.js', 'uat-prereqs.js', 'funnel.js', 'tracker.js'].filter((f) => !fs.existsSync(path.join(runtime, f)));
@@ -124,7 +127,7 @@ function preflight(host, cfg, env, target) {
     else {
       let pre = null;
       try {
-        pre = require(path.join(runtime, 'uat-prereqs.js')).evaluate({ root: host, cfg, tickets: target.tickets, envName: env });
+        pre = require(path.join(runtime, 'uat-prereqs.js')).evaluate({ webOnly, root: host, cfg, tickets: target.tickets, envName: env });
       } catch (err) {
         bad(problems, `UAT prerequisites could not be read: ${err.message}`, 'check qc.uat.json');
       }
@@ -133,7 +136,7 @@ function preflight(host, cfg, env, target) {
         for (const i of pre.items.filter((x) => x.status === 'missing')) info(`  MISSING  ${i.label} (${i.owner}): ${i.detail}`);
         bad(problems, `${pre.missing.length} UAT prerequisite(s) missing`, 'fill them in qc.uat.json (see qc.uat.example.json), then check with `node qc/uat.js prereqs`');
       }
-      uatBuildCheck(runtime, host, cfg, problems);
+      if (!webOnly) uatBuildCheck(runtime, host, cfg, problems);
     }
   }
   // A PR run tells the agent to use these two; an older install lacks them.
@@ -143,6 +146,7 @@ function preflight(host, cfg, env, target) {
     else bad(problems, `the runtime predates PR runs (no ${missing.join(', ')})`, 'run `qc-check setup` to update it');
   }
 
+  if (webOnly) return problems;
   const profiles = ['android', 'android_tablet', 'ios'].filter(
     (n) => cfg.devices && cfg.devices[n] && cfg.devices[n].enabled === true,
   );
@@ -364,6 +368,12 @@ async function run(args) {
   const host = findHost(args);
   const cfg = readConfig(host, { required: true });
 
+  const browser = require('../runtime/browser');
+  if (browser.isWeb(args._[0])) {
+    args.platform = args._[0];
+    args._ = ['uat'];
+    if (!args.funnel && !args.funnels) args.funnels = 'all';
+  }
   let target = resolveTarget(args._);
   if (!target) {
     const derived = ticketFromBranch(host, cfg);
@@ -458,14 +468,27 @@ async function run(args) {
     const failed = scope === 'failed' ? F.previous(path.resolve(host, cfg.project?.reportsDir || 'qc-reports'), env, args.from) : [];
     F.select(defs, scope, '', failed);
     target.flow = { scope, platforms, defs, failed };
+    if (platforms.some(browser.isWeb)) {
+      target.flow.browser = {browser:args.browser,device:args.device};
+      for (const platform of platforms.filter(browser.isWeb)) {
+        const settings = browser.settings(host, env, platform, target.flow.browser);
+        info('Browser: ' + platform + ' / ' + settings.browser + ' / ' + (settings.device || 'desktop') + ' / ' + settings.url.origin);
+      }
+    }
     if (args.funnel || args.funnels || args.platform || args.release) target.id += '-' + require('crypto').createHash('sha256').update(JSON.stringify(target.flow)).digest('hex').slice(0,8);
   }
+  if (['pr','sweep','ticket'].includes(target.mode) && browser.isWeb(args.platform)) {
+    if (isProtected(cfg,env)) fail('Use a test environment');
+    browser.settings(host, env, args.platform, args);
+    target.browser = {platform:args.platform, browser:args.browser, device:args.device};
+  }
+  const autoWeb = target.flow?.platforms.every(browser.isWeb) && target.tickets[0] === 'LOCAL_FLOW';
   const key = runKey(target);
   const peek = peekRun(host, cfg, key, env);
   let prompt = buildPrompt({ host, cfg, target, headless, env, runDir: peek.dir });
 
   // kind none never launches anything: the prompt is the deliverable.
-  if (kind === 'none') {
+  if (kind === 'none' && !autoWeb) {
     if (dryRun) {
       heading('Dry run (agent kind: none)');
       info(`  target      ${target.label}`);
@@ -490,7 +513,7 @@ async function run(args) {
     return;
   }
 
-  const spec = agentCommand(kind, cfg, prompt, headless);
+  const spec = autoWeb ? {cmd:'node',argv:['qc/uat.js','browser','LOCAL_FLOW']} : agentCommand(kind, cfg, prompt, headless);
   if (!spec) return;
 
   if (dryRun) {
@@ -515,7 +538,7 @@ async function run(args) {
     return;
   }
 
-  if (!which(spec.cmd)) {
+  if (!autoWeb && !which(spec.cmd)) {
     fail(
       `the agent binary "${spec.cmd}" is not on PATH.\n` +
         `  Install it, or set agent.kind to "none" in ${CONFIG_FILE} and use\n` +
@@ -529,7 +552,7 @@ async function run(args) {
   // Open (or resume) the run folder now, so the agent is told exactly where its
   // evidence goes and every script it calls agrees.
   const { runs } = hostRuntime(host, env);
-  let theRun = runs.openRun({ ticket: key, env, fresh: target.mode === 'uat' && args.fresh === true });
+  let theRun = runs.openRun({ ticket: key, env, fresh: autoWeb || (target.mode === 'uat' && args.fresh === true) });
   if (target.mode === 'pr') {
     const concurrency = require(path.join(host, RUNTIME_DIR, 'concurrency.js'));
     let prior;
@@ -569,6 +592,18 @@ async function run(args) {
   }
   prompt = buildPrompt({ host, cfg, target, headless, env, runDir: theRun.dir });
   const childEnv = { ...process.env, QC_ENV: env, QC_RUN_DIR: theRun.dir };
+  if (autoWeb) {
+    for (const command of ['plan','browser','finish','report']) {
+      const result = spawnSync(process.execPath, [path.join(host,RUNTIME_DIR,'uat.js'),command,'LOCAL_FLOW','--dir',theRun.dir],
+        {cwd:host, env:childEnv, encoding:'utf8',maxBuffer:16*1024*1024});
+      if (result.status !== 0) fail(result.stderr || result.stdout || 'Browser test failed');
+    }
+    const report = JSON.parse(fs.readFileSync(path.join(theRun.dir,'report.json')));
+    for (const row of report.funnels) info(row.key + ' ' + row.verdict);
+    info('Report: ' + path.join(theRun.dir,'report.md'));
+    process.exitCode = {PASS:0,FAIL:1,BLOCKED:4}[report.overall] ?? 1;
+    return;
+  }
   if (headless) childEnv.QC_EVAL = '1';
 
   heading(`Running QC: ${target.label} on ${env}`);
@@ -620,6 +655,9 @@ Targets
                      title or branch, else a PR tracking ID; its branch is tested
   all | full | sweep QC every screen, no ticket
   fix <RUN-ID>       fix what a previous run found
+  web | mobile-web   run approved browser journeys without Appium
+  --browser <name>   chromium, chrome, edge, firefox or webkit
+  --device <name>    android, iphone, ipad or samsung emulation
   uat <A,B,...>      UAT acceptance: ACCEPT, REJECT or NEEDS HUMAN per ticket, with a live
                      dashboard; held until the prerequisites in qc.uat.json are in
   (none)             derive the ticket id from the current branch name
