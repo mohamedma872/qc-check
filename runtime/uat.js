@@ -166,6 +166,13 @@ function load(dir) {
   return JSON.parse(fs.readFileSync(file, 'utf8'));
 }
 
+// Write through a temp file and rename, so a reader never sees half a file.
+function writeAtomic(file, text) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, text);
+  fs.renameSync(tmp, file);
+}
+
 function save(dir, p, note) {
   p.updatedAt = new Date().toISOString();
   if (note) {
@@ -175,12 +182,13 @@ function save(dir, p, note) {
   const allDone = p.order.length > 0 && p.order.every(k => p.tickets[k].status === 'done');
   p.status = allDone ? 'done' : 'running';
   const file = progressFile(dir);
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(p, null, 2)}\n`);
-  fs.renameSync(tmp, file);
+  writeAtomic(file, `${JSON.stringify(p, null, 2)}\n`);
   try {
+    // A crash between the two writes leaves an older dashboard.html; the next
+    // command, `uat.js dashboard` or `uat.js serve` (rendered from progress.json)
+    // brings it back in line.
     // eslint-disable-next-line global-require
-    fs.writeFileSync(path.join(dir, 'dashboard.html'), require('./uat-dashboard.js').render(p, { dir }));
+    writeAtomic(path.join(dir, 'dashboard.html'), require('./uat-dashboard.js').render(p, { dir }));
   } catch (err) {
     process.stderr.write(`WARN: dashboard not rebuilt: ${err.message}\n`);
   }
@@ -320,7 +328,7 @@ function languageCoverage(p) {
       const list = t.checks.filter(c => (c.locale || main) === loc);
       cells[loc] = { pass: list.filter(c => c.status === 'pass').length, fail: list.filter(c => c.status === 'fail').length, blocked: list.filter(c => c.status === 'blocked').length };
     }
-    return { key: k, cells, issues: t.issues.filter(i => i.category === 'localization').length };
+    return { key: k, cells, issues: t.issues.filter(i => i.category === 'localization' && !i.waived && !issueSkipped(t, i)).length };
   });
   return { locales: l.locales, rtl: l.rtl || [], main, rows };
 }
@@ -345,8 +353,8 @@ function buildReport(dir, p) {
   const waivedIssues = [];
   for (const k of p.order) {
     for (const i of p.tickets[k].issues) {
-      if (issueSkipped(p.tickets[k], i)) skippedIssues.push({ ...i, ticket: k });
-      else if (i.waived) waivedIssues.push({ ...i, ticket: k });
+      if (i.waived) waivedIssues.push({ ...i, ticket: k });
+      else if (issueSkipped(p.tickets[k], i)) skippedIssues.push({ ...i, ticket: k });
       else (evidenceExists(dir, i.evidence) ? issues : dropped).push({ ...i, ticket: k });
     }
   }
@@ -497,11 +505,22 @@ function jiraDraft(p, t) {
 
 function writeReport(dir, p) {
   const { markdown, json } = buildReport(dir, p);
-  fs.writeFileSync(path.join(dir, 'report.md'), markdown);
-  fs.writeFileSync(path.join(dir, 'report.json'), `${JSON.stringify(json, null, 2)}\n`);
   const jira = path.join(dir, 'jira');
   fs.mkdirSync(jira, { recursive: true });
-  for (const k of p.order) fs.writeFileSync(path.join(jira, `${k}.md`), jiraDraft(p, p.tickets[k]));
+  // Build every file first, then swap them in with report.json last: report.json
+  // is what the quality gate reads, so it never points at a newer state than the
+  // drafts and report.md beside it.
+  const files = [
+    ...p.order.map(k => [path.join(jira, `${k}.md`), jiraDraft(p, p.tickets[k])]),
+    [path.join(dir, 'report.md'), markdown],
+    [path.join(dir, 'report.json'), `${JSON.stringify(json, null, 2)}\n`],
+  ];
+  const staged = files.map(([file, text]) => {
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, text);
+    return [tmp, file];
+  });
+  for (const [tmp, file] of staged) fs.renameSync(tmp, file);
   return json;
 }
 
@@ -1034,6 +1053,9 @@ function command(cmd, args, dir, deps) {
           t.verdict = v.verdict;
           t.reasons = v.reasons;
         }
+        // A report written earlier would now disagree with progress.json (and the
+        // quality gate would reject it), so write it again with the change.
+        if (fs.existsSync(path.join(dir, 'report.json'))) writeReport(dir, p);
         save(dir, p, `${t.key} ${undo ? 'counts again' : 'set aside'}: ${ids.join(', ')}`);
         out(`OK: ${t.key} ${ids.join(', ')} ${undo ? 'count again' : 'set aside'}`);
         return 0;
@@ -1123,7 +1145,7 @@ function command(cmd, args, dir, deps) {
         const t = p.tickets[k];
         const tally = CHECK_STATUS.map(s => `${t.checks.filter(ch => ch.status === s).length} ${s}`).join(', ');
         const missing = lc ? lc.locales.filter(l => !t.checks.some(ch => (ch.locale || lc.main) === l)) : [];
-        out(`  ${k.padEnd(12)} ${(t.verdict || t.status).padEnd(12)} ${tally}, ${t.issues.length} issue(s)${missing.length ? `, no check yet in ${missing.join(', ')}` : ''}`);
+        out(`  ${k.padEnd(12)} ${(t.verdict || t.status).padEnd(12)} ${tally}, ${t.issues.filter(i => !i.waived).length} issue(s)${t.issues.some(i => i.waived) ? ` (+${t.issues.filter(i => i.waived).length} set aside)` : ''}${missing.length ? `, no check yet in ${missing.join(', ')}` : ''}`);
       }
       return 0;
     }
@@ -1163,6 +1185,13 @@ function command(cmd, args, dir, deps) {
       if (!t.verdict) throw new Error(`${t.key} has no verdict yet: run uat.js finish ${t.key}`);
       const draft = path.join(dir, 'jira', `${t.key}.md`);
       if (!fs.existsSync(draft)) throw new Error('no Jira draft: run uat.js report first');
+      // Post what the batch says now, not a draft written before a later change
+      // (a waived issue must never reach Jira as active).
+      const fresh = jiraDraft(p, t);
+      if (fs.readFileSync(draft, 'utf8') !== fresh) {
+        writeAtomic(draft, fresh);
+        out(`NOTE: ${t.key} draft was out of date and was rebuilt from progress.json before posting`);
+      }
       // eslint-disable-next-line global-require
       const cp = require('child_process');
       const tracker = path.join(__dirname, 'tracker.js');

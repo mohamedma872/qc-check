@@ -388,6 +388,53 @@ test('a team can set issues aside with a reason: kept on record, not counted, sh
   assert.match(why(progress(batch).tickets['ABC-101']), /I1 critical/);
 });
 
+test('set-aside issues stay consistent everywhere: report, drafts, languages, tickets, empty states', () => {
+  const { host, batch } = makeHost();
+  cli(host, batch, 'init', 'ABC-101');
+  cli(host, batch, 'criterion', 'ABC-101', 'AC1', '--text', 'Badge shows', '--source', 'parent');
+  cli(host, batch, 'check', 'ABC-101', 'C1', 'pass', '--criterion', 'AC1', '--evidence', 'screenshots/001-cart.png');
+  cli(host, batch, 'issue', 'ABC-101', '--title', 'old account gets 401', '--category', 'localization', '--severity', 'critical', '--evidence', 'screenshots/001-cart.png');
+  cli(host, batch, 'qa', 'ABC-101', 'Done');
+  cli(host, batch, 'finish', 'ABC-101');
+  cli(host, batch, 'report');
+  assert.match(fs.readFileSync(path.join(batch, 'jira', 'ABC-101.md'), 'utf8'), /old account gets 401/);
+  // Waiving after a report rewrites the report set, so the gate still agrees.
+  assert.strictEqual(cli(host, batch, 'issue', 'ABC-101', '--waive', 'I1', '--reason', 'old account').status, 0);
+  const json = JSON.parse(fs.readFileSync(path.join(batch, 'report.json'), 'utf8'));
+  assert.strictEqual(json.waivedIssues.length, 1);
+  assert.strictEqual(json.tickets[0].verdict, progress(batch).tickets['ABC-101'].verdict);
+  assert.deepStrictEqual(gate.evaluateUat(batch), []);
+  assert.doesNotMatch(fs.readFileSync(path.join(batch, 'jira', 'ABC-101.md'), 'utf8'), /old account gets 401/);
+  assert.deepStrictEqual(fs.readdirSync(batch).filter(f => f.endsWith('.tmp')), [], 'no temp files left behind');
+  // A stale draft is rebuilt from progress.json before anything is posted.
+  fs.writeFileSync(path.join(batch, 'jira', 'ABC-101.md'), 'stale: old account gets 401\n');
+  const pub = cli(host, batch, 'publish', 'ABC-101', '--yes');
+  assert.match(pub.out, /out of date and was rebuilt/);
+  assert.doesNotMatch(fs.readFileSync(path.join(batch, 'jira', 'ABC-101.md'), 'utf8'), /old account gets 401/);
+
+  const p = progress(batch);
+  const t = p.tickets['ABC-101'];
+  p.languages = { locales: ['en', 'ar'], rtl: ['ar'] };
+  assert.strictEqual(uat.languageCoverage(p).rows[0].issues, 0, 'a set-aside localization issue is not counted');
+  const page = require('../runtime/uat-dashboard.js').render(p, { dir: batch });
+  assert.match(page, /Set aside, not counted: old account/, 'ticket detail labels it');
+  const problems = page.slice(page.indexOf('id="issues"'), page.indexOf('</section>', page.indexOf('id="issues"')));
+  assert.match(problems, /No open problems\. The ones below were set aside/);
+  assert.doesNotMatch(problems, /No problems found so far/);
+  const summary = require('../runtime/uat-export.js').summary(p, batch);
+  assert.match(summary, /No open problems; the ones above were set aside/);
+  assert.doesNotMatch(summary, /No problems were found/);
+
+  // Waived on a skipped journey: the team's reason still shows.
+  t.flowPlan = [{ key: 'checkout:android:en', skipped: { reason: 'later' } }];
+  t.issues[0].row = 'checkout:android:en';
+  const r = uat.buildReport(batch, p);
+  assert.strictEqual(r.json.waivedIssues.length, 1);
+  assert.strictEqual(r.json.skippedIssues.length, 0);
+  assert.match(require('../runtime/uat-dashboard.js').render(p, { dir: batch }), /Why: old account/);
+  assert.match(require('../runtime/uat-export.js').summary(p, batch), /Set aside by the team[\s\S]*Why: old account/);
+});
+
 test('the quality gate recomputes UAT verdicts and requires evidence', () => {
   const { host, batch } = makeHost();
   cli(host, batch, 'init', 'ABC-101');

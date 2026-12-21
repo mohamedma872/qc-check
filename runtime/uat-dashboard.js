@@ -248,8 +248,8 @@ function problemsSection(p, dir, CATEGORIES, box, names, issueSkipped) {
   const waived = [];
   for (const k of p.order) {
     for (const i of p.tickets[k].issues) {
-      if (issueSkipped(p.tickets[k], i)) { skipped += 1; continue; }
       if (i.waived) { waived.push(i); continue; }
+      if (issueSkipped(p.tickets[k], i)) { skipped += 1; continue; }
       const ok = !dir || ((i.evidence || []).length && i.evidence.every(rel => fs.existsSync(path.join(dir, rel))));
       (ok ? live : dropped).push({ ...i, ticket: k });
     }
@@ -294,7 +294,7 @@ function problemsSection(p, dir, CATEGORIES, box, names, issueSkipped) {
     : '';
   return `
   <section class="card" id="issues"><h2>Problems found <span class="pill">${live.length}</span></h2>
-    ${live.length ? `<p class="meta">Open a problem to see what was expected, what happened and the proof (screenshots, recordings or logs).</p>${cards}` : '<p class="meta">No problems found so far. Every problem listed here comes with a screenshot or log that shows it.</p>'}${gone}
+    ${live.length ? `<p class="meta">Open a problem to see what was expected, what happened and the proof (screenshots, recordings or logs).</p>${cards}` : (waived.length ? '<p class="meta">No open problems. The ones below were set aside by the team.</p>' : '<p class="meta">No problems found so far. Every problem listed here comes with a screenshot or log that shows it.</p>')}${gone}
     ${waived.length ? `<details class="aside"><summary class="meta">${waived.length} set aside by the team, not counted</summary><ul class="plain">${waived.map(i => `<li>${esc(split(i).title)}${split(i).where ? ` <span class="meta">${esc(split(i).where)}</span>` : ''}<div class="meta">Why: ${esc(i.waived.reason)}</div></li>`).join('')}</ul></details>` : ''}
     ${skipped ? `<p class="meta">${skipped} more found on skipped journeys are not counted.</p>` : ''}</section>`;
 }
@@ -444,7 +444,7 @@ function ticketDetail(p, t, dir, jiraDraft, box) {
     ${(t.reasons || []).length ? `<p class="meta">Why</p><ul class="plain">${t.reasons.map(r => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}
     <table><thead><tr><th>Id</th><th>Requirement or check</th><th>Result</th><th>Evidence</th></tr></thead>
     <tbody>${crit}${other || ''}${crit || other ? '' : '<tr><td colspan="4" class="meta">Nothing checked yet.</td></tr>'}</tbody></table>
-    ${t.issues.length ? `<h4>Issues</h4><table><thead><tr><th>Id</th><th>Issue</th><th>Severity</th></tr></thead><tbody>${t.issues.map(i => `<tr><td>${esc(i.id)}</td><td>${esc(i.title)}<div class="meta">${esc(i.category)}</div></td><td><span class="sev ${esc(i.severity)}">${esc(i.severity)}</span></td></tr>`).join('')}</tbody></table>` : ''}
+    ${t.issues.length ? `<h4>Issues</h4><table><thead><tr><th>Id</th><th>Issue</th><th>Severity</th></tr></thead><tbody>${t.issues.map(i => `<tr><td>${esc(i.id)}</td><td>${esc(i.title)}<div class="meta">${esc(i.category)}</div></td><td><span class="sev ${esc(i.severity)}">${esc(i.severity)}</span>${i.waived ? `<div class="meta">Set aside, not counted: ${esc(i.waived.reason)}</div>` : ''}</td></tr>`).join('')}</tbody></table>` : ''}
     ${t.status === 'done' && !isLocal(t.key) ? `<h4>Draft Jira comment</h4><pre class="draft">${esc(jiraDraft(p, t))}</pre><p class="meta">Posted only after approval, with uat.js publish --yes.</p>` : ''}
   </details>`;
 }
