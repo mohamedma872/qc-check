@@ -10,6 +10,7 @@ const path = require('path');
 const cp = require('child_process');
 
 const funnel = require('../runtime/funnel.js');
+const device = require('../runtime/device.js');
 
 let passed = 0;
 function test(name, fn) {
@@ -99,36 +100,93 @@ test('a Firebase line cut by logcat keeps the values before the cut, and what wa
   assert.strictEqual(funnel.verify({ id: 'm', steps: [{ event: 'begin_checkout' }, { event: 'purchase' }] }, events).status, 'FAIL', 'a step not sent still fails');
 });
 
-test('a cut Firebase line takes its missing values from the upload block of the same event', () => {
-  const at = (ts, text) => `         ${ts}  1503 24255 V FA-SVC  : ${text}`;
-  const block = (ts, ms, currency) => [
-    '    event {', '      name: view_item', `      timestamp_millis: ${ms}`,
+// Upload blocks: Firebase's full copy of each event, used when a line was cut.
+const fa = (ts, text) => `         ${ts}  1503 24255 V FA-SVC  : ${text}`;
+const cutLine = (ts, name = 'view_item') => fa(ts, `Logging event: origin=app,name=${name},params=Bundle[{origin=plp, ga_event_origin(_o)=app, ga_scr`);
+function upload(ts, { app = 'com.shop.dev', ms, name = 'view_item', currency = 'SAR', itemId = '9100116075', extra = [] } = {}) {
+  return [
+    '  bundle {', `    app_id: ${app}`,
+    '    user_property {', '      name: first_open_time', '      int_value: 1797800000000', '    }',
+    '    event {', `      name: ${name}`, `      timestamp_millis: ${ms}`,
     '      param {', '        name: ga_event_origin(_o)', '        string_value: app', '      }',
     '      param {', '        name: currency', `        string_value: ${currency}`, '      }',
     '      param {', '        name: value', '        double_value: 149.0', '      }',
     '      param {', '        name: items', '        param {', '          param {',
-    '            name: item_id', '            string_value: 9100116075', '          }', '        }', '      }',
-    '    }',
-  ].map(l => at(ts, l));
-  const cutLine = ts => at(ts, 'Logging event: origin=app,name=view_item,params=Bundle[{origin=plp, ga_event_origin(_o)=app, ga_scr');
-  const log = [
-    at('1797857000.000', '  user_property {'), at('1797857000.000', '    name: currency'), at('1797857000.000', '    string_value: USD'), at('1797857000.000', '  }'),
-    cutLine('1797857374.357'),
-    cutLine('1797857390.000'),
-    ...block('1797857375.221', 1797857374329, 'SAR'),
-    ...block('1797857375.300', 1797857300000, 'EUR'),
-  ].join('\n');
-  const blocks = funnel.uploadBlocks(log.split('\n'));
-  assert.strictEqual(blocks.length, 2, 'only event blocks, not user properties');
-  assert.match(blocks[0].params.items, /item_id=9100116075/);
-  const events = funnel.parseEvents(log);
-  assert.strictEqual(events.length, 2, 'upload blocks fill events, they are not events of their own');
-  assert.deepStrictEqual([events[0].params.currency, events[0].params.value, events[0].params.origin], ['SAR', '149.0', 'plp']);
-  assert.ok(!events[0].cut && events[0].filledFromUpload);
-  assert.ok(events[1].cut, 'no block within a few seconds: the second line stays cut');
-  const f = { id: 'v', steps: [{ event: 'view_item', params: { currency: 'SAR', value: '*' } }] };
-  assert.strictEqual(funnel.verify(f, events).status, 'PASS');
-  assert.strictEqual(funnel.verify({ id: 'v', steps: [{ event: 'view_item', params: { currency: 'USD' } }] }, events.slice(0, 1)).status, 'FAIL', 'a value from the block that is wrong still fails');
+    '            name: item_id', `            string_value: ${itemId}`, '          }',
+    '          param {', '            name: price', '            double_value: 149.0', '          }', '        }', '      }',
+    ...extra,
+    '    }', '  }',
+  ].map(l => fa(ts, l));
+}
+
+test('upload blocks keep their app, Bundle-style items, inline params, and no user properties', () => {
+  const lines = upload('1797857375.221', { ms: 1797857374329, extra: ['      param { name: origin string_value: home }'] });
+  const [b] = funnel.uploadBlocks(lines);
+  assert.strictEqual(b.app, 'com.shop.dev');
+  assert.strictEqual(b.params.items, '[Bundle[{item_id=9100116075, price=149.0}]]', 'same shape as a Bundle line');
+  assert.strictEqual(b.params.origin, 'home', 'a one-line param is read');
+  assert.ok(!('first_open_time' in b.params), 'user properties are not event values');
+  assert.deepStrictEqual(Object.keys(b.params).sort(), ['currency', 'ga_event_origin', 'items', 'origin', 'value']);
+});
+
+test('a cut line is filled from the closest block of the same event from this app, within 5 seconds', () => {
+  const log = [cutLine('1797857374.357'), ...upload('1797857375.221', { ms: 1797857374329 })].join('\n');
+  const [e] = funnel.parseEvents(log, { apps: ['com.shop.dev'] });
+  assert.deepStrictEqual([e.params.currency, e.params.value, e.params.origin, e.cut], ['SAR', '149.0', 'plp', false]);
+  const f = id => ({ id: 'v', steps: [{ event: 'view_item', params: { 'items.item_id': id, currency: 'SAR' } }] });
+  assert.strictEqual(funnel.verify(f('9100116075'), [e]).status, 'PASS', 'nested item ids are checkable');
+  assert.strictEqual(funnel.verify(f('910011607'), [e]).status, 'FAIL', 'a prefix of an item id is not a match');
+  assert.strictEqual(funnel.verify({ id: 'v', steps: [{ event: 'view_item', params: { currency: 'USD' } }] }, [e]).status, 'FAIL');
+  // Just over 5 seconds away, and unused: the line stays cut.
+  const far = funnel.parseEvents([cutLine('1797857374.357'), ...upload('1797857380.000', { ms: 1797857379400 })].join('\n'), { apps: ['com.shop.dev'] });
+  assert.ok(far[0].cut && !far[0].filledFromUpload);
+});
+
+test('blocks from another app never fill a line, and an unknown mix of apps fills nothing', () => {
+  const log = [cutLine('1797857374.357'), ...upload('1797857374.400', { app: 'com.other.app', ms: 1797857374350, currency: 'USD' }),
+    ...upload('1797857376.000', { ms: 1797857373000 })].join('\n');
+  const [e] = funnel.parseEvents(log, { apps: ['com.shop.dev'] });
+  assert.strictEqual(e.params.currency, 'SAR', 'the closer block is from another app and is skipped');
+  assert.ok(funnel.parseEvents(log)[0].cut, 'with no app list and two apps in the log, nothing is guessed');
+  const one = [cutLine('1797857374.357'), ...upload('1797857375.221', { ms: 1797857374329 })].join('\n');
+  assert.strictEqual(funnel.parseEvents(one)[0].params.currency, 'SAR', 'one app in the log is safe without a list');
+});
+
+test('two cut lines of the same event each get their own block, in order, without crossing', () => {
+  // Event A at .000 can use either block; event B at 3.000 can only use the block at 3.100.
+  // A's nearest block is the first one; B's only block is the second.
+  const log = [cutLine('1797857370.000'), cutLine('1797857373.000'),
+    ...upload('1797857374.000', { ms: 1797857370900, itemId: 'A' }), ...upload('1797857374.100', { ms: 1797857373100, itemId: 'B' })].join('\n');
+  const [a, b] = funnel.parseEvents(log, { apps: ['com.shop.dev'] });
+  assert.match(a.params.items, /item_id=A\b/);
+  assert.match(b.params.items, /item_id=B\b/);
+  // D is 0.1 s from X, but X was logged for C: pairing D with X (closest first) would cross C and D.
+  const tight = [cutLine('1797857370.000'), cutLine('1797857372.000'),
+    ...upload('1797857376.000', { ms: 1797857371900, itemId: 'X' }), ...upload('1797857376.100', { ms: 1797857374600, itemId: 'Y' })].join('\n');
+  const [c, d] = funnel.parseEvents(tight, { apps: ['com.shop.dev'] });
+  assert.ok(!c.cut && !d.cut, 'both filled');
+  assert.match(c.params.items, /item_id=X\b/);
+  assert.match(d.params.items, /item_id=Y\b/);
+});
+
+test('a value cut inside the block stays unknown instead of filling a shortened value', () => {
+  const long = 'x'.repeat(400);
+  const lines = upload('1797857375.221', { ms: 1797857374329, extra: ['      param {', '        name: item_name', `        string_value: ${long}`, '      }'] })
+    .map(l => (l.includes('string_value: xxx') ? l.slice(0, 240) : l));
+  const log = [cutLine('1797857374.357'), ...lines].join('\n');
+  const [e] = funnel.parseEvents(log, { apps: ['com.shop.dev'] });
+  assert.ok(!('item_name' in e.params), 'no clipped value');
+  assert.ok(e.cut, 'the event still has an unknown value');
+  assert.strictEqual(e.params.currency, 'SAR', 'the other values are filled');
+  const r = funnel.verify({ id: 'v', steps: [{ event: 'view_item', params: { item_name: '*' } }] }, [e]);
+  assert.strictEqual(r.status, 'BLOCKED');
+});
+
+test('event collection keeps whole lines; display still shortens them', () => {
+  const line = `x ${'y'.repeat(600)} token=abc123`;
+  assert.strictEqual(device.redactLine(line).length, 240);
+  const kept = device.redactLine(line, { max: 16000 });
+  assert.ok(kept.length > 600 && kept.endsWith('token=[redacted]'));
 });
 
 test('expected values: literal, any, absent, oneOf, pattern', () => {

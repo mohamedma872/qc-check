@@ -309,11 +309,13 @@ function evalCount(n, { count, min, max }) {
 }
 
 // Matched lines are printed as evidence; app debug logs often carry tokens.
-function redactLine(s) {
+// Hides tokens and passwords. Lines are cut at `max` characters for display
+// (240); event collection passes a larger max so values are not lost.
+function redactLine(s, { max = 240 } = {}) {
   return String(s)
     .replace(/(bearer|basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]')
     .replace(/((?:access_?|refresh_?|id_?|session_?)?token|password|passwd|secret|api_?key|authorization)(["']?\s*[:=]\s*["']?)[^\s&"',;]+/gi, '$1$2[redacted]')
-    .slice(0, 240);
+    .slice(0, max);
 }
 
 // --- Accessibility-tree audit ---------------------------------------------------------
