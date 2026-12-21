@@ -229,6 +229,18 @@ function journeysSection(rows, box, dir) {
 
 // ------------------------------------------------------------------ problems
 
+// A problem's short title and where it happened. Titles recorded from a
+// journey row start with its key (checkout:ios:en: ...); that becomes the
+// journey, phone and language instead.
+const ROW = /^([\w-]+):(device|android|ios|huawei|web|mobile-web):([A-Za-z0-9_-]+):\s*/;
+function issueParts(i, names) {
+  const m = ROW.exec(i.title || '');
+  const [id, plat, loc] = m ? [m[1], m[2], m[3]] : String(i.row || '').split(':');
+  const title = m ? i.title.slice(m[0].length) : String(i.title || '');
+  return { title: humanize(title.charAt(0).toUpperCase() + title.slice(1), names),
+    where: [plat ? `${names[id] || id}` : '', plat ? place(plat, loc) : ''].filter(Boolean).join(' · ') };
+}
+
 function problemsSection(p, dir, CATEGORIES, box, names, issueSkipped) {
   const live = [];
   const dropped = [];
@@ -240,14 +252,7 @@ function problemsSection(p, dir, CATEGORIES, box, names, issueSkipped) {
       (ok ? live : dropped).push({ ...i, ticket: k });
     }
   }
-  const ROW = /^([\w-]+):(device|android|ios|huawei|web|mobile-web):([A-Za-z0-9_-]+):\s*/;
-  const split = (i) => {
-    const m = ROW.exec(i.title || '');
-    const [id, plat, loc] = m ? [m[1], m[2], m[3]] : String(i.row || '').split(':');
-    const title = m ? i.title.slice(m[0].length) : i.title;
-    return { title: humanize(title.charAt(0).toUpperCase() + title.slice(1), names),
-      where: [plat ? `${names[id] || id}` : '', plat ? place(plat, loc) : ''].filter(Boolean).join(' · ') };
-  };
+  const split = i => issueParts(i, names);
   const item = (i) => {
     const { title, where } = split(i);
     const ev = i.evidence || [];
@@ -457,6 +462,7 @@ function technicalSection(p, dir, jiraDraft, box, overall) {
       <div><span class="meta">Result code</span><b>Overall: ${esc(overall)}</b></div>
       <div><span class="meta">Started</span><b>${esc(when(p.startedAt))}</b></div>
     </div>
+    <p class="meta">To share: <code>node qc/uat.js export --for product</code> (one HTML page) or <code>--for qa</code> (zip with all evidence).</p>
     <p class="meta">${files.length ? `Files: ${files.join(' · ')}` : 'report.md is written when testing finishes.'}${drafts.length ? ` · Draft Jira comments: ${drafts.join(', ')}` : ''}</p>
     ${pre ? `<details class="sub"><summary><strong>Setup checklist</strong> <span class="pill">${pre.items.filter(i => i.status === 'provided').length} of ${pre.items.length} ready</span></summary>${setupItems(pre)}<p class="meta">Checked ${esc(when(pre.checkedAt))}. Run node qc/uat.js prereqs to check again.</p></details>` : ''}
     ${p.order.map(k => ticketDetail(p, p.tickets[k], dir, jiraDraft, box)).join('')}
@@ -473,7 +479,7 @@ function statusOf(p, overall, c, rows, open) {
   const tickets = p.order.filter(k => !isLocal(k)).length;
   if (p.status === 'done') {
     if (overall === 'PASS') return { cls: 'ok', title: 'Passed', text: total ? 'Every journey works on every phone and language.' : 'Every ticket passed its checks.' };
-    if (overall === 'FAIL') return { cls: 'bad', title: 'Not accepted', text: 'Problems were found. See "Problems found" below.' };
+    if (overall === 'FAIL') return { cls: 'bad', title: 'Not accepted', text: 'Problems were found. They are listed below.' };
     return { cls: 'warn', title: 'Waiting on you', text: `${open || 'Some'} thing${open === 1 ? '' : 's'} need${open === 1 ? 's' : ''} a decision before this can be accepted.` };
   }
   const pct = total ? Math.round((done / total) * 100) : null;
@@ -545,6 +551,9 @@ ${refresh}
   main { max-width:1180px; margin:0 auto; padding:20px 16px 40px; }
   header.top { display:flex; flex-wrap:wrap; gap:4px 16px; align-items:baseline; justify-content:space-between; margin-bottom:14px; }
   header.top h1 { font-size:22px; margin:0; }
+  .share { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:0 0 10px; }
+  .btn { display:inline-block; font-size:13px; font-weight:600; text-decoration:none; border:1px solid var(--line); border-radius:8px; padding:5px 12px; background:var(--card); color:var(--run); }
+  .btn:hover { background:var(--run-bg); }
   nav.jump { display:flex; flex-wrap:wrap; gap:6px 16px; font-size:14px; margin:0 0 6px; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 18px; margin:14px 0; }
   .card h2 { font-size:17px; margin:0 0 6px; display:inline; }
@@ -678,6 +687,7 @@ ${refresh}
       <div class="meta">${esc(subject)} · test server: ${esc(p.env || '?')}</div></div>
     <div class="meta">Updated ${esc(when(p.updatedAt))}${p.status === 'done' ? ' · finished' : ' · this page refreshes by itself'}</div>
   </header>
+  ${live ? `<div class="share"><span class="meta">Share</span><a class="btn" href="/export/summary" download>Summary for product</a><a class="btn" href="/export/qa" download>Everything for QA (zip)</a></div>` : ''}
   <nav class="jump">${record && live ? '<a href="/record"><strong>Record a result</strong></a>' : ''}${rows.length ? '<a href="#journeys">Journeys</a>' : ''}<a href="#issues">Problems</a>${tickets.length ? '<a href="#tickets">Tickets</a>' : ''}${p.security ? '<a href="#security">Security</a>' : ''}<a href="#screenshots">Screenshots</a><a href="#details">Technical details</a></nav>
   ${body}
   <p class="meta">${p.status === 'done' ? 'Testing finished. The full report is report.md in this folder.' : 'Results are final only when testing finishes.'} Nothing is posted to Jira from this page.</p>
@@ -687,4 +697,4 @@ ${refresh}
 `;
 }
 
-module.exports = { render, esc, collectShots, humanize, language };
+module.exports = { render, esc, href, collectShots, humanize, language, place, platform, when, journeyData, journeyNames, issueParts, statusOf, counters, STATUS, SEVERITY, AXIS, IMAGE, VIDEO, isLocal };

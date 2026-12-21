@@ -110,6 +110,11 @@ Usage
   uat.js status [--json]
   uat.js report                           write report.md, report.json and jira/<KEY>.md drafts
   uat.js dashboard                        rebuild dashboard.html
+  uat.js export [--for product|qa|all] [--out <file>]
+                                          share the run: product gets one HTML summary (verdict,
+                                          journeys, serious problems with a screenshot each; prints
+                                          to PDF); QA gets a zip with the dashboard, report and all
+                                          evidence. Written to <batch>/exports/
   uat.js serve [--port 4780] [--record]   serve the live dashboard on 127.0.0.1; --record adds
                                           a tester form at /record to log checks, issues and
                                           screenshots from the browser, no command line
@@ -518,6 +523,21 @@ function createServer(dir, { record = false, token = '' } = {}) {
     try {
       if (form && (url === '/record' || url === '/record.html')) {
         return send(200, TYPES['.html'], form.renderForm(load(root), { token: secret }));
+      }
+      if (url === '/export/summary' || url === '/export/qa') {
+        // eslint-disable-next-line global-require
+        const ex = require('./uat-export.js');
+        const p = load(root);
+        if (url === '/export/summary') {
+          res.writeHead(200, { 'content-type': TYPES['.html'], 'cache-control': 'no-store',
+            'content-disposition': `attachment; filename="${ex.slug(p.batch)}-summary.html"` });
+          return res.end(ex.summary(p, root));
+        }
+        const made = ex.qaBundle(p, root);
+        if (!made.zipped) return send(500, 'text/plain', `No zip tool found. The QA folder is at ${made.file}`);
+        res.writeHead(200, { 'content-type': 'application/zip', 'cache-control': 'no-store',
+          'content-disposition': `attachment; filename="${path.basename(made.file)}"` });
+        return res.end(fs.readFileSync(made.file));
       }
       if (url === '/' || url === '/index.html' || url === '/dashboard.html') {
         // eslint-disable-next-line global-require
@@ -1084,6 +1104,18 @@ function command(cmd, args, dir, deps) {
       save(dir, p, 'report written');
       out(`OK: report ${path.join(dir, 'report.md')} (overall ${json.overall})`);
       if (unfinished.length) out(`WARN: not finished: ${unfinished.join(', ')}`);
+      return 0;
+    }
+    case 'export': {
+      // eslint-disable-next-line global-require
+      const ex = require('./uat-export.js');
+      const who = str(args.for) || 'product';
+      if (!['product', 'qa', 'all'].includes(who)) throw new Error('--for must be product, qa or all');
+      if (who !== 'qa') out(`OK: summary for product ${ex.summaryFile(p, dir, { out: who === 'product' ? str(args.out) : '' }).file}`);
+      if (who !== 'product') {
+        const made = ex.qaBundle(p, dir, { out: who === 'qa' ? str(args.out) : '' });
+        out(`OK: QA ${made.zipped ? 'zip' : 'folder (no zip tool found)'} ${made.file}`);
+      }
       return 0;
     }
     case 'dashboard': {
