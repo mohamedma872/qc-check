@@ -360,6 +360,34 @@ test('export: one HTML summary for product, a zip with everything for QA, and bo
   }
 });
 
+test('a team can set issues aside with a reason: kept on record, not counted, shown apart', () => {
+  const { host, batch } = makeHost();
+  cli(host, batch, 'init', 'ABC-101');
+  assert.strictEqual(cli(host, batch, 'issue', 'ABC-101', '--title', 'old account gets 401', '--category', 'backend', '--severity', 'critical', '--evidence', 'screenshots/001-cart.png').status, 0);
+  assert.strictEqual(cli(host, batch, 'issue', 'ABC-101', '--title', 'badge cut off', '--category', 'ui', '--severity', 'major', '--evidence', 'screenshots/002-pay.png').status, 0);
+  const why = t => uat.computeVerdict(t, { dir: batch }).reasons.join(' | ');
+  assert.match(why(progress(batch).tickets['ABC-101']), /I1 critical/);
+  assert.match(cli(host, batch, 'issue', 'ABC-101', '--waive', 'I1').out, /--reason/);
+  assert.match(cli(host, batch, 'issue', 'ABC-101', '--waive', 'I9', '--reason', 'x').out, /no issue I9/);
+  assert.strictEqual(cli(host, batch, 'issue', 'ABC-101', '--waive', 'I1', '--reason', 'the old test account, not the app').status, 0);
+  const p = progress(batch);
+  assert.strictEqual(p.tickets['ABC-101'].issues[0].waived.reason, 'the old test account, not the app');
+  assert.doesNotMatch(why(p.tickets['ABC-101']), /I1 critical/);
+  assert.match(why(p.tickets['ABC-101']), /I2 major/, 'other issues still count');
+  const report = uat.buildReport(batch, p);
+  assert.match(report.markdown, /## Set aside[\s\S]*I1 \(critical\): old account gets 401\. Why: the old test account, not the app/);
+  assert.strictEqual(report.json.waivedIssues.length, 1);
+  assert.ok(!report.json.tickets[0].issues.some(i => i.id === 'I1'));
+  const page = require('../runtime/uat-dashboard.js').render(p, { dir: batch });
+  const problems = page.slice(page.indexOf('id="issues"'), page.indexOf('</section>', page.indexOf('id="issues"')));
+  assert.match(problems, /1 set aside by the team, not counted[\s\S]*Old account gets 401[\s\S]*Why: the old test account, not the app/);
+  assert.match(problems, /Problems found <span class="pill">1<\/span>/);
+  assert.match(require('../runtime/uat-export.js').summary(p, batch), /Set aside by the team[\s\S]*Old account gets 401/);
+  assert.doesNotMatch(uat.jiraDraft(p, p.tickets['ABC-101']), /old account gets 401/);
+  assert.strictEqual(cli(host, batch, 'issue', 'ABC-101', '--unwaive', 'I1').status, 0);
+  assert.match(why(progress(batch).tickets['ABC-101']), /I1 critical/);
+});
+
 test('the quality gate recomputes UAT verdicts and requires evidence', () => {
   const { host, batch } = makeHost();
   cli(host, batch, 'init', 'ABC-101');

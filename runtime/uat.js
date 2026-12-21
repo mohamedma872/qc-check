@@ -101,6 +101,8 @@ Usage
         kinds: ${'criterion, funnel, journey, race, compat, regression, locale'}
   uat.js issue <KEY> --title <t> --category <c> --severity critical|major|minor
         --evidence <file,file> [--check <ID>] [--row <row key>] [--expected <t>] [--actual <t>] [--steps <t>]
+  uat.js issue <KEY> --waive <ID,ID> --reason <t>   set issues aside on a team decision: kept on record
+                                          with the reason, no longer counted; --unwaive <ID,ID> undoes it
   uat.js skip <KEY> --journey <id> [--platform <p>] [--locale <l>] --reason <t>
                                           leave journey rows out of this run; they and their
                                           issues stop counting. --undo puts them back
@@ -261,7 +263,7 @@ function computeVerdict(t, { dir, needs = [], languages = null } = {}) {
   }
   for (const i of t.issues) {
     if (!evidenceExists(dir, i.evidence)) continue; // no evidence, no issue
-    if (issueSkipped(t, i, skipped)) continue;
+    if (issueSkipped(t, i, skipped) || i.waived) continue;
     if (i.severity === 'critical' || i.severity === 'major') reject.push(`${i.id} ${i.severity}: ${i.title}`);
   }
   if (t.criteria.length === 0) human.push('no acceptance criteria were found in the ticket or its parent story');
@@ -340,9 +342,11 @@ function buildReport(dir, p) {
   const issues = [];
   const dropped = [];
   const skippedIssues = [];
+  const waivedIssues = [];
   for (const k of p.order) {
     for (const i of p.tickets[k].issues) {
       if (issueSkipped(p.tickets[k], i)) skippedIssues.push({ ...i, ticket: k });
+      else if (i.waived) waivedIssues.push({ ...i, ticket: k });
       else (evidenceExists(dir, i.evidence) ? issues : dropped).push({ ...i, ticket: k });
     }
   }
@@ -357,12 +361,13 @@ function buildReport(dir, p) {
     overall, counts: c,
     tickets: p.order.map(k => {
       const t = p.tickets[k];
-      return { key: k, title: t.title, app: t.app, verdict: t.verdict || 'NOT FINISHED', reasons: t.reasons, criteria: t.criteria, checks: t.checks, issues: t.issues.filter(i => evidenceExists(dir, i.evidence) && !issueSkipped(t, i)) };
+      return { key: k, title: t.title, app: t.app, verdict: t.verdict || 'NOT FINISHED', reasons: t.reasons, criteria: t.criteria, checks: t.checks, issues: t.issues.filter(i => evidenceExists(dir, i.evidence) && !issueSkipped(t, i) && !i.waived) };
     }),
     issuesByCategory: Object.fromEntries(Object.entries(groups).map(([k, v]) => [k, v])),
     droppedForNoEvidence: dropped,
     skipped: p.order.flatMap(k => (p.tickets[k].flowPlan || []).filter(r => r.skipped).map(r => ({ ticket: k, key: r.key, ...r.skipped }))),
     skippedIssues,
+    waivedIssues,
     needs: p.needs.filter(n => !n.resolved),
     security: securityOf(dir, p),
     languages: languageCoverage(p),
@@ -426,6 +431,11 @@ function buildReport(dir, p) {
     if (skippedIssues.length) out.push('', `${skippedIssues.length} issue(s) found on skipped rows are kept in progress.json but not counted.`);
     out.push('');
   }
+  if (waivedIssues.length) {
+    out.push('## Set aside', '', 'Recorded, then set aside by the team; they do not count toward the verdict:', '');
+    for (const i of waivedIssues) out.push(`- ${i.ticket} ${i.id} (${i.severity}): ${md(i.title)}. Why: ${md(i.waived.reason)}`);
+    out.push('');
+  }
   if (dropped.length) {
     out.push('## Not counted', '', 'These were recorded, but their evidence is no longer on disk, so they are not issues:', '');
     for (const i of dropped) out.push(`- ${i.ticket} ${i.id}: ${i.title}`);
@@ -476,7 +486,7 @@ function securityMarkdown(sec) {
 function jiraDraft(p, t) {
   const lines = [`QC Agent UAT result for ${t.key}: ${t.verdict || 'not finished'}`, ''];
   for (const r of t.reasons || []) lines.push(`- ${r}`);
-  const live = t.issues.filter(i => !issueSkipped(t, i));
+  const live = t.issues.filter(i => !issueSkipped(t, i) && !i.waived);
   if (live.length) {
     lines.push('', 'Issues:');
     for (const i of live) lines.push(`- [${i.severity}] ${i.title} (${CATEGORIES[i.category] || i.category}). Evidence: ${(i.evidence || []).join(', ')}`);
@@ -1005,6 +1015,29 @@ function command(cmd, args, dir, deps) {
     }
     case 'issue': {
       const t = ticketOf(p, key);
+      if (args.waive !== undefined || args.unwaive !== undefined) {
+        const undo = args.unwaive !== undefined;
+        const ids = str(undo ? args.unwaive : args.waive).split(',').map(x => x.trim()).filter(Boolean);
+        if (!ids.length) throw new Error(`--${undo ? 'unwaive' : 'waive'} needs issue ids, e.g. I3,I7`);
+        const list = ids.map((id) => {
+          const i = t.issues.find(x => x.id === id);
+          if (!i) throw new Error(`${t.key} has no issue ${id}`);
+          return i;
+        });
+        if (!undo && !str(args.reason)) throw new Error('--waive needs --reason saying why the team sets these aside');
+        for (const i of list) {
+          if (undo) delete i.waived;
+          else i.waived = { reason: str(args.reason), at: new Date().toISOString() };
+        }
+        if (t.status === 'done') {
+          const v = computeVerdict(t, { dir, needs: p.needs, languages: p.languages });
+          t.verdict = v.verdict;
+          t.reasons = v.reasons;
+        }
+        save(dir, p, `${t.key} ${undo ? 'counts again' : 'set aside'}: ${ids.join(', ')}`);
+        out(`OK: ${t.key} ${ids.join(', ')} ${undo ? 'count again' : 'set aside'}`);
+        return 0;
+      }
       const evidence = evidencePaths(dir, args.evidence, { required: true });
       if (!str(args.title)) throw new Error('issue needs --title');
       if (!CATEGORIES[str(args.category)]) throw new Error(`--category must be one of ${Object.keys(CATEGORIES).join(', ')}`);

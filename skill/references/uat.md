@@ -206,6 +206,13 @@ Skipped rows, their checks and their issues stay on record, show as Skipped on
 the dashboard and in the report, and do not count toward the verdict. Never
 skip a row only because it failed.
 
+`node qc/uat.js issue <KEY> --waive I3,I7 --reason "<the team's decision>"`
+sets recorded issues aside: for example, a problem that turned out to belong to
+a test account and not to the app. They stay on record with the reason, and
+they are listed apart in the report, the dashboard and the product summary.
+They don't count toward the verdict. `--unwaive` brings them back. Only waive on
+a person's decision, never to make a run pass.
+
 Categories: functional, funnel, journey, race-condition, compatibility, ui,
 performance, crash, backend, data, accessibility. Severity: critical, major,
 minor.

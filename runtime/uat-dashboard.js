@@ -245,9 +245,11 @@ function problemsSection(p, dir, CATEGORIES, box, names, issueSkipped) {
   const live = [];
   const dropped = [];
   let skipped = 0;
+  const waived = [];
   for (const k of p.order) {
     for (const i of p.tickets[k].issues) {
       if (issueSkipped(p.tickets[k], i)) { skipped += 1; continue; }
+      if (i.waived) { waived.push(i); continue; }
       const ok = !dir || ((i.evidence || []).length && i.evidence.every(rel => fs.existsSync(path.join(dir, rel))));
       (ok ? live : dropped).push({ ...i, ticket: k });
     }
@@ -293,6 +295,7 @@ function problemsSection(p, dir, CATEGORIES, box, names, issueSkipped) {
   return `
   <section class="card" id="issues"><h2>Problems found <span class="pill">${live.length}</span></h2>
     ${live.length ? `<p class="meta">Open a problem to see what was expected, what happened and the proof (screenshots, recordings or logs).</p>${cards}` : '<p class="meta">No problems found so far. Every problem listed here comes with a screenshot or log that shows it.</p>'}${gone}
+    ${waived.length ? `<details class="aside"><summary class="meta">${waived.length} set aside by the team, not counted</summary><ul class="plain">${waived.map(i => `<li>${esc(split(i).title)}${split(i).where ? ` <span class="meta">${esc(split(i).where)}</span>` : ''}<div class="meta">Why: ${esc(i.waived.reason)}</div></li>`).join('')}</ul></details>` : ''}
     ${skipped ? `<p class="meta">${skipped} more found on skipped journeys are not counted.</p>` : ''}</section>`;
 }
 
