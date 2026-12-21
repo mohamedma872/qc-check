@@ -45,7 +45,12 @@ Usage
   funnel.js collect [--since <n>] [--name <label>] [--serial <s>]
                                                        save analytics lines since the mark to <run>/events/
 
-verify exits 0 when the funnel passes, 3 when it fails, 1 on a usage error.
+--app <id,id> names the apps whose Firebase upload blocks may fill a cut line;
+by default every androidPackage and iosBundleId in qc.config.json.
+A funnel parameter "items.item_id" matches any item_id inside items.
+
+verify exits 0 when the funnel passes, 3 when it fails or can't be checked,
+1 on a usage error.
 --save writes <run>/events/funnel-<ticket>-<id>.json, which qc/uat.js check
 takes as evidence together with the log itself.`;
 
@@ -103,54 +108,96 @@ function tsOf(line) {
   return m ? Number(m[1]) : null;
 }
 
+// Every app id this project ships (all flavors, Android and iOS), from
+// qc.config.json: upload blocks from any other app on the device are ignored.
+function projectApps() {
+  try {
+    // eslint-disable-next-line global-require
+    const cfg = require('./config.js').loadConfigOptional() || {};
+    return Object.values((cfg.app && cfg.app.flavors) || {})
+      .flatMap(f => [f && f.androidPackage, f && f.iosBundleId]).filter(Boolean);
+  } catch (_) {
+    return [];
+  }
+}
+
 function readTokens(file) {
   if (!file) return {};
   const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
   return raw.tokens && typeof raw.tokens === 'object' ? raw.tokens : raw;
 }
 
-// Firebase also logs every event in full when it uploads it, as an
-// indented block that logcat does not cut:
-//   event {
-//     name: view_item
-//     timestamp_millis: 1797857374329
-//     param {
-//       name: currency
-//       string_value: SAR
+// Firebase also logs every event in full when it uploads it, as indented
+// blocks inside an upload bundle that names the app:
+//   bundle {
+//     app_id: com.example.app
+//     event {
+//       name: view_item
+//       timestamp_millis: 1797857374329
+//       param {
+//         name: currency
+//         string_value: SAR
+//       }
+//       param { name: items  param { param { name: item_id ... } } }
 //     }
-//     param { name: items  param { param { name: item_id ... } } }
 //   }
-// Each block becomes { name, ms, params }. A nested parameter (items) keeps
-// its inner values as "key=value, ..." text, as the Bundle line shows them.
+// Each event block becomes { name, ms, app, params, clipped }. Nested values
+// (items) use the Bundle text a "Logging event:" line shows, so a funnel
+// check reads the same either way: [Bundle[{item_id=1, price=2}], ...].
+// A line that may itself have been cut (the old 240-character collector
+// limit, or logcat's own ~4 KB limit) leaves that value unknown: its name goes
+// in clipped, never a shortened value in params.
+const CUT_AT = 240;
+const LOGCAT_MAX = 4000;
+const maybeCut = line => line.length === CUT_AT || line.length >= LOGCAT_MAX;
+
 function uploadBlocks(lines) {
   const out = [];
+  let app = null;
   let ev = null;
   let depth = 0;
   const stack = [];
+  const finishParam = (top) => {
+    const parent = stack[stack.length - 1];
+    let value = top.value;
+    if (value === undefined && top.children.length) {
+      value = top.name
+        ? `[${top.children.map(c => (c.startsWith('Bundle[') ? c : `Bundle[{${c}}]`)).join(', ')}]`
+        : `Bundle[{${top.children.join(', ')}}]`;
+    }
+    if (top.clipped) {
+      if (parent) parent.clipped = true; else if (top.name) ev.clipped.push(stripAlias(top.name));
+      return;
+    }
+    if (parent) parent.children.push(top.name ? `${stripAlias(top.name)}=${value === undefined ? '' : value}` : value);
+    else if (top.name) ev.params[stripAlias(top.name)] = value === undefined ? '' : value;
+  };
   for (const raw of lines) {
     const m = /FA-SVC\s*:\s?(.*)$/.exec(raw);
     if (!m) continue;
     const body = m[1].trim();
+    const cut = maybeCut(raw);
     if (!ev) {
-      if (body === 'event {') { ev = { name: null, ms: null, params: {} }; depth = 1; stack.length = 0; }
+      if (body === 'bundle {') app = null;
+      const a = /^app_id:\s*(\S+)$/.exec(body);
+      if (a && !cut) app = a[1];
+      if (body === 'event {') { ev = { name: null, ms: null, app, params: {}, clipped: [] }; depth = 1; stack.length = 0; }
+      continue;
+    }
+    const inline = /^param \{\s*name:\s*(\S+)\s+\w+_value:\s*(.*?)\s*\}$/.exec(body);
+    if (inline) {
+      const top = { name: inline[1], value: inline[2], children: [], clipped: cut };
+      finishParam(top);
       continue;
     }
     if (body.endsWith('{')) {
       depth += 1;
-      if (body === 'param {') stack.push({ depth, name: null, value: undefined, inner: [] });
+      if (body === 'param {') stack.push({ depth, name: null, value: undefined, children: [], clipped: false });
       continue;
     }
     if (body === '}') {
       const top = stack[stack.length - 1];
-      if (top && top.depth === depth) {
-        stack.pop();
-        const parent = stack[stack.length - 1];
-        const value = top.value !== undefined ? top.value : top.inner.join(', ');
-        if (parent) {
-          if (top.name) parent.inner.push(`${top.name}=${value}`);
-          else if (top.inner.length) parent.inner.push(`{${top.inner.join(', ')}}`);
-        } else if (top.name) ev.params[stripAlias(top.name)] = value;
-      }
+      if (top && top.depth === depth) { stack.pop(); finishParam(top); }
       depth -= 1;
       if (depth === 0) { if (ev.name) out.push(ev); ev = null; }
       continue;
@@ -160,38 +207,69 @@ function uploadBlocks(lines) {
     const top = stack[stack.length - 1];
     if (top && top.depth === depth) {
       if (kv[1] === 'name') top.name = kv[2];
-      else if (/_value$/.test(kv[1])) top.value = kv[2];
+      else if (/_value$/.test(kv[1])) { top.value = kv[2]; if (cut) top.clipped = true; }
     } else if (depth === 1 && kv[1] === 'name') ev.name = stripAlias(kv[2]);
     else if (depth === 1 && kv[1] === 'timestamp_millis') ev.ms = Number(kv[2]);
   }
   return out;
 }
 
-// A Firebase line that logcat cut gets its missing values from the upload
-// block of the same event: same name, logged within a few seconds. Each
-// block fills one event, the closest in time.
-function fillCut(events, blocks, windowMs = 5000) {
-  const used = new Set();
-  for (const e of events) {
-    if (!e.cut || e.ts === null) continue;
-    let best = -1;
-    let gap = Infinity;
-    blocks.forEach((b, i) => {
-      if (used.has(i) || b.name !== e.name || b.ms === null) return;
-      const d = Math.abs(b.ms - e.ts * 1000);
-      if (d <= windowMs && d < gap) { gap = d; best = i; }
-    });
-    if (best < 0) continue;
-    used.add(best);
-    e.params = { ...blocks[best].params, ...e.params };
-    e.cut = false;
-    e.filledFromUpload = true;
+// A cut Firebase line gets its missing values from the upload block of the
+// same event: same name, within a few seconds, from this app. Firebase
+// uploads events in the order it logged them, so for each event name the
+// cut lines and the blocks are paired in order (an alignment that pairs as
+// many as it can, then with the smallest total time gap): one event never
+// takes the block another event needs, and pairs never cross. Blocks from an
+// app outside `apps` are never used; with no `apps` given, blocks are used
+// only when one app sent them all. A value the block itself had cut stays
+// unknown and the event stays cut.
+function alignInOrder(evs, bls, gapOf, windowMs) {
+  const n = evs.length;
+  const m = bls.length;
+  // best[i][j]: [pairs, -totalGap] using the first i events and j blocks.
+  const best = Array.from({ length: n + 1 }, () => Array(m + 1).fill(null));
+  const better = (a, b) => (!b || a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]));
+  for (let i = 0; i <= n; i++) {
+    for (let j = 0; j <= m; j++) {
+      if (i === 0 || j === 0) { best[i][j] = [0, 0, null]; continue; }
+      let cand = [...best[i - 1][j].slice(0, 2), 'e'];
+      const skipB = [...best[i][j - 1].slice(0, 2), 'b'];
+      if (better(skipB, cand)) cand = skipB;
+      const gap = gapOf(evs[i - 1], bls[j - 1]);
+      if (gap <= windowMs) {
+        const take = [best[i - 1][j - 1][0] + 1, best[i - 1][j - 1][1] - gap, 'p'];
+        if (better(take, cand)) cand = take;
+      }
+      best[i][j] = cand;
+    }
+  }
+  const pairs = [];
+  for (let i = n, j = m; i > 0 && j > 0;) {
+    const step = best[i][j][2];
+    if (step === 'p') { pairs.push([evs[i - 1], bls[j - 1]]); i -= 1; j -= 1; } else if (step === 'e') i -= 1; else j -= 1;
+  }
+  return pairs;
+}
+
+function fillCut(events, blocks, { windowMs = 5000, apps = [] } = {}) {
+  const known = new Set(blocks.map(b => b.app).filter(Boolean));
+  const ours = b => (apps.length ? apps.includes(b.app) : known.size <= 1);
+  const names = new Set(events.filter(e => e.cut && e.ts !== null).map(e => e.name));
+  for (const name of names) {
+    const evs = events.filter(e => e.cut && e.ts !== null && e.name === name).sort((a, b) => a.ts - b.ts);
+    const bls = blocks.filter(b => b.name === name && b.ms !== null && ours(b)).sort((a, b) => a.ms - b.ms);
+    for (const [e, b] of alignInOrder(evs, bls, (x, y) => Math.abs(y.ms - x.ts * 1000), windowMs)) {
+      e.params = { ...b.params, ...e.params };
+      for (const k of b.clipped) if (!(k in e.params)) delete e.params[k];
+      e.cut = b.clipped.some(k => !(k in e.params));
+      e.filledFromUpload = true;
+    }
   }
   return events;
 }
 
 // Every analytics event in the text, in log order.
-function parseEvents(text, { tokens = {} } = {}) {
+function parseEvents(text, { tokens = {}, apps = [] } = {}) {
   const lines = String(text).split('\n');
   const hasFE = lines.some(l => /Logging event \(FE\):/.test(l));
   const events = [];
@@ -223,12 +301,26 @@ function parseEvents(text, { tokens = {} } = {}) {
       events.push({ ...base, name: tokens[token] || `adjust:${token}`, params: { event_token: token }, source: 'adjust' });
     }
   });
-  return events.some(e => e.cut) ? fillCut(events, uploadBlocks(lines)) : events;
+  return events.some(e => e.cut) ? fillCut(events, uploadBlocks(lines), { apps }) : events;
 }
 
 // ------------------------------------------------------------------ matching
 
+// "items.item_id" reads every item_id inside the items Bundle text and
+// matches when one of them does.
+function nestedValues(params, key) {
+  const dot = key.indexOf('.');
+  if (dot < 0 || !Object.prototype.hasOwnProperty.call(params, key.slice(0, dot))) return null;
+  const child = key.slice(dot + 1).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(?:^|[{,\\s])${child}(?:\\(_[A-Za-z0-9_]*\\))?=([^,}\\]]*)`, 'g');
+  const out = [];
+  for (const m of String(params[key.slice(0, dot)]).matchAll(re)) out.push(m[1].trim());
+  return out;
+}
+
 function valueMatches(expected, params, key) {
+  const nested = Object.prototype.hasOwnProperty.call(params, key) ? null : nestedValues(params, key);
+  if (nested) return nested.length > 0 && nested.some(v => valueMatches(expected, { [key]: v }, key));
   const has = Object.prototype.hasOwnProperty.call(params, key);
   const actual = has ? params[key] : undefined;
   if (expected && typeof expected === 'object' && !Array.isArray(expected)) {
@@ -420,11 +512,12 @@ function main(argv) {
   }
   const tokensFile = typeof args.tokens === 'string' ? path.resolve(args.tokens) : defaultTokens(root);
   const tokens = tokensFile && fs.existsSync(tokensFile) ? readTokens(tokensFile) : {};
+  const apps = typeof args.app === 'string' ? args.app.split(',') : projectApps();
 
   if (cmd === 'parse') {
     const file = args._[1];
     if (!file) { console.error('parse needs a log file'); return 1; }
-    console.log(JSON.stringify(parseEvents(fs.readFileSync(file, 'utf8'), { tokens }), null, 2));
+    console.log(JSON.stringify(parseEvents(fs.readFileSync(file, 'utf8'), { tokens, apps }), null, 2));
     return 0;
   }
   if (cmd === 'list') {
@@ -441,7 +534,7 @@ function main(argv) {
     const funnel = defs.find(f => f.id === args.funnel);
     if (!funnel) { console.error(`no funnel "${args.funnel}". Defined: ${defs.map(f => f.id).join(', ')}`); return 1; }
     const logFile = path.resolve(args.log);
-    const result = verify(funnel, parseEvents(fs.readFileSync(logFile, 'utf8'), { tokens }));
+    const result = verify(funnel, parseEvents(fs.readFileSync(logFile, 'utf8'), { tokens, apps }));
     result.log = logFile;
     for (const s of result.steps) {
       console.log(`  ${s.status.padEnd(9)} ${s.event}${s.line ? ` (line ${s.line})` : ''}`);
@@ -492,12 +585,12 @@ function main(argv) {
     const keep = text.split('\n').filter(l => {
       const ts = tsOf(l);
       return ts !== null && ts >= mark.epoch && /QC_EVENT|Logging event|\bFA\b|FA-SVC|Adjust/.test(l);
-    }).map(l => device.redactLine(l));
+    }).map(l => device.redactLine(l, { max: 16000 }));
     const label = String(args.name || name).replace(/[^A-Za-z0-9._-]/g, '-');
     const taken = fs.readdirSync(dir).filter(f => /^\d{3}-.*\.log$/.test(f)).length;
     const file = path.join(dir, `${String(taken + 1).padStart(3, '0')}-${label}.log`);
     fs.writeFileSync(file, `${keep.join('\n')}\n`);
-    const count = parseEvents(keep.join('\n'), { tokens }).length;
+    const count = parseEvents(keep.join('\n'), { tokens, apps }).length;
     console.log(`OK: ${keep.length} analytics lines, ${count} events, saved ${file}`);
     if (count === 0) console.warn('WARN: no events found. Run funnel.js prepare first, or use a build with the QC event tap.');
     return 0;
@@ -515,4 +608,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { parseEvents, parseBundle, uploadBlocks, verify, loadDefs, valueMatches, main };
+module.exports = { parseEvents, parseBundle, uploadBlocks, fillCut, projectApps, verify, loadDefs, valueMatches, main };

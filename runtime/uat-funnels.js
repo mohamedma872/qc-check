@@ -2,7 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { loadDefs, verify, parseEvents } = require('./funnel');
+const { loadDefs, verify, parseEvents, projectApps } = require('./funnel');
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const NATIVE = ['device', 'android', 'ios', 'huawei'];
 // Every platform a funnel or a run may name; anything else is a typo that
@@ -113,7 +113,7 @@ function business(f, values) {
 // caller passes. An older observation never replaces a newer one.
 // `batch` is every ticket of the batch: evidence proving a row of another
 // ticket is refused too.
-function record(dir, t, row, f, data, evidence, tokens = {}, capturedAt = '', batch = []) {
+function record(dir, t, row, f, data, evidence, tokens = {}, capturedAt = '', batch = [], apps = projectApps()) {
   const at = String(data.capturedAt || capturedAt || '');
   requireValue(!data.capturedAt || !Number.isNaN(Date.parse(data.capturedAt)), 'capturedAt must be an ISO time');
   if (row.capturedAt && at && Date.parse(at) < Date.parse(row.capturedAt))
@@ -142,7 +142,7 @@ function record(dir, t, row, f, data, evidence, tokens = {}, capturedAt = '', ba
         const [log] = evidence([item.log]);
         files = [log];
         hash = sha256(path.join(dir, log));
-        const events = parseEvents(fs.readFileSync(path.join(dir, log), 'utf8'), {tokens});
+        const events = parseEvents(fs.readFileSync(path.join(dir, log), 'utf8'), {tokens, apps});
         if (events.length) {
           const result = verify(f, events);
           status = result.status.toLowerCase();
