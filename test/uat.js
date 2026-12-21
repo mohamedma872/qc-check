@@ -195,7 +195,7 @@ test('the report groups issues by category and drops issues whose evidence is go
   assert.match(md.split('\n').find(l => l.startsWith('## Overall:')), /^## Overall: (PASS|FAIL|BLOCKED)$/);
 });
 
-test('the dashboard escapes text, shows setup first and holds Start while not ready', () => {
+test('the dashboard escapes text, shows what setup is missing first and holds Start while not ready', () => {
   const p = uat.emptyProgress('UAT-ABC-101', 'stage');
   p.order = ['ABC-101'];
   p.tickets['ABC-101'] = { ...uat.newTicket('ABC-101'), title: '<script>alert(1)</script>', status: 'running' };
@@ -205,9 +205,10 @@ test('the dashboard escapes text, shows setup first and holds Start while not re
   assert.ok(!html.includes('<script>alert(1)</script>'));
   assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
   assert.ok(html.includes('card &quot;3DS&quot; &amp; &lt;b&gt;'));
-  assert.ok(html.indexOf('Run setup') < html.indexOf('Accepted'), 'setup comes before the counters');
+  assert.ok(html.indexOf('Before testing can start') < html.indexOf('Testing in progress'), 'setup comes before the status');
   assert.match(html, /<button type="button" disabled/);
-  assert.match(html, /Needs a person/);
+  assert.match(html, /Needs your decision/);
+  assert.doesNotMatch(html.slice(html.indexOf('<body>'), html.indexOf('id="details"')), /prereq|LOCAL_FLOW|NEEDS HUMAN|IN PROGRESS/, 'no internal words above the technical details');
   assert.match(html, /http-equiv="refresh"/);
   assert.doesNotMatch(html, /https?:\/\//, 'the page loads nothing from the network');
 });
@@ -229,12 +230,14 @@ test('the dashboard shows every screenshot and everything the report holds', () 
   };
   const html = dashboard.render(p, { dir: batch });
   for (const shot of ['001-cart.png', '002-pay.png', '003-extra.png']) assert.ok(html.includes(`screenshots/${shot}`), shot);
-  assert.match(html, /C1 badge visible/);
-  assert.match(html, /Not linked to a check or issue/);
+  assert.match(html, /badge visible/);
+  assert.match(html, /Extra capture/);
   assert.match(html, /File missing/);
   assert.match(html, /class="lightbox" id="shot-1"/);
   assert.match(html, /Overall: FAIL/);
   assert.match(html, /<th>Why<\/th>/);
+  assert.match(html, /Not accepted/);
+  assert.match(html, /1 more not counted: their screenshots are missing/);
   assert.match(html, /I1 major: pay tapped twice/);
   assert.match(html, /Draft Jira comment/);
   assert.match(html, /href="report.md"/);
@@ -259,7 +262,7 @@ test('serve shows the dashboard and evidence, and refuses paths outside the batc
   try {
     const home = await get('/');
     assert.strictEqual(home.status, 200);
-    assert.match(home.body, /UAT UAT-ABC-101/);
+    assert.match(home.body, /UAT-ABC-101/);
     assert.strictEqual((await get('/screenshots/001-cart.png')).status, 200);
     assert.strictEqual((await get('/../../../../outside.png')).status, 404);
     assert.strictEqual((await get('/%2e%2e/%2e%2e/%2e%2e/%2e%2e/outside.png')).status, 404);

@@ -1050,7 +1050,7 @@ function command(cmd, args, dir, deps) {
 }
 
 module.exports = {
-  main, computeVerdict, buildReport, languageCoverage, cellText, jiraDraft, overallOf, counts, createServer, parseTickets, emptyProgress, newTicket,
+  main, computeVerdict, buildReport, languageCoverage, cellText, jiraDraft, overallOf, counts, createServer, parseTickets, emptyProgress, newTicket, matrix,
   CATEGORIES, VERDICTS, CHECK_KINDS,
 };
 
