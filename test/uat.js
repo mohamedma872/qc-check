@@ -309,6 +309,8 @@ test('export: one HTML summary for product, a zip with everything for QA, and bo
     issues: [
       { id: 'I1', category: 'functional', severity: 'major', title: 'pay tapped twice', expected: 'one order', actual: 'two orders', evidence: ['screenshots/002-pay.png', 'events/tok.log'] },
       { id: 'I2', category: 'ui', severity: 'minor', title: 'badge cut off', evidence: ['screenshots/001-cart.png'] },
+      { id: 'I3', category: 'ui', severity: 'minor', title: 'cart:android:en: label wraps', evidence: ['screenshots/001-cart.png'] },
+      { id: 'I4', category: 'ui', severity: 'minor', title: 'cart:ios:ar: price cut off', evidence: ['screenshots/001-cart.png'] },
     ],
   };
   fs.writeFileSync(path.join(batch, 'progress.json'), JSON.stringify(p));
@@ -318,7 +320,11 @@ test('export: one HTML summary for product, a zip with everything for QA, and bo
   assert.match(html, /Must fix/);
   assert.match(html, /Pay tapped twice[\s\S]*What happened[\s\S]*two orders/);
   assert.match(html, /<img src="data:image\/png;base64,/, 'the screenshot is inside the file');
-  assert.match(html, /<ul class="minor"><li>Badge cut off/);
+  // Minor problems: one table, grouped by journey, place in its own column.
+  const minor = html.slice(html.indexOf('<table class="minor">'), html.indexOf('</table>', html.indexOf('<table class="minor">')));
+  assert.match(minor, /<tr class="grp"><th colspan="2">cart <span class="count">2<\/span><\/th><\/tr>\s*<tr><td>Label wraps<\/td><td class="place">Android · English<\/td><\/tr>\s*<tr><td>Price cut off<\/td><td class="place">iPhone · Arabic<\/td><\/tr>/);
+  assert.match(minor, /Other <span class="count">1<\/span>[\s\S]*<tr><td>Badge cut off<\/td><td class="place"><\/td><\/tr>/);
+  assert.ok(minor.indexOf('>cart <') < minor.indexOf('>Other <'), 'named journeys before Other');
   assert.doesNotMatch(html, /events\/|tok\.log|Bearer|https?:\/\//, 'no logs, paths or network loads');
   const r = cli(host, batch, 'export', '--for', 'all');
   assert.strictEqual(r.status, 0, r.out);

@@ -113,6 +113,19 @@ function summary(p, dir) {
   }).join('')}`;
   };
   const minor = bySev('minor');
+  // Minor problems, one table grouped by journey (in journey order), so a
+  // reader scans a journey at a time and sees the device and language in a
+  // column of its own instead of at the end of a wrapped sentence.
+  const minorGroups = [];
+  for (const i of minor) {
+    const name = i.journey || 'Other';
+    let g = minorGroups.find(x => x.name === name);
+    if (!g) minorGroups.push(g = { name, list: [] });
+    g.list.push(i);
+  }
+  const known = Object.values(names);
+  const rank = n => (n === 'Other' ? 2 : known.includes(n) ? 0 : 1) * 1e6 + Math.max(known.indexOf(n), 0);
+  minorGroups.sort((a, b) => rank(a.name) - rank(b.name));
   const skippedRows = rows.filter(r => r.state === 'skipped');
   const skippedJourneys = [...new Set(skippedRows.map(r => r.def.name || r.id))];
 
@@ -153,9 +166,13 @@ function summary(p, dir) {
   .problem img { width:150px; border:1px solid #e1e4e9; border-radius:6px; }
   .problem dl { display:grid; grid-template-columns:110px minmax(0,1fr); gap:4px 10px; margin:8px 0 0; }
   .problem dt { color:#5d6672; font-size:12.5px; } .problem dd { margin:0; }
-  ul.minor { columns:2; column-gap:28px; padding-left:18px; } ul.minor li { margin:0 0 6px; break-inside:avoid; }
+  table.minor { margin-top:4px; } table.minor td { padding:6px 8px; }
+  table.minor .place { width:1%; white-space:nowrap; color:#5d6672; font-size:12.5px; }
+  table.minor tr.grp th { border-top:0; padding:16px 8px 4px; font-size:13.5px; color:#16191d; }
+  table.minor tbody:first-of-type tr.grp th { padding-top:4px; }
+  table.minor tr { break-inside:avoid; }
   footer { margin-top:32px; border-top:1px solid #e1e4e9; padding-top:10px; }
-  @media (max-width:700px) { .problem { grid-template-columns:1fr; } ul.minor { columns:1; } .verdict { display:block; } }
+  @media (max-width:700px) { .problem { grid-template-columns:1fr; } table.minor .place { white-space:normal; width:30%; } .verdict { display:block; } }
   @media print { main { padding:0; } h2 { break-after:avoid; } a { color:inherit; } }
 </style>
 </head>
@@ -176,7 +193,13 @@ function summary(p, dir) {
   ${serious('major')}
   ${minor.length ? `
   <h2><span class="sev minor">Minor</span> <span class="count">${minor.length}</span></h2>
-  <ul class="minor">${minor.map(i => `<li>${esc(i.title)}${i.where ? ` <span class="meta">${esc(i.where)}</span>` : ''}</li>`).join('')}</ul>` : ''}
+  <p class="meta">Small issues that do not stop the release, grouped by journey.</p>
+  <table class="minor"><thead><tr><th>Problem</th><th class="place">Where</th></tr></thead>
+  ${minorGroups.map(g => `<tbody>
+    <tr class="grp"><th colspan="2">${esc(g.name)} <span class="count">${g.list.length}</span></th></tr>
+    ${g.list.map(i => `<tr><td>${esc(i.title)}</td><td class="place">${esc(i.place || '')}</td></tr>`).join('')}
+  </tbody>`).join('')}
+  </table>` : ''}
   ${skippedJourneys.length ? `
   <h2>Left out of this run</h2>
   <ul class="asks">${skippedJourneys.map(n => `<li>${esc(n)}: ${esc((skippedRows.find(r => (r.def.name || r.id) === n).skipped || {}).reason || '')}</li>`).join('')}</ul>
