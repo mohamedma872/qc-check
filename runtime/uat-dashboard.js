@@ -85,7 +85,7 @@ const ticketName = t => (isLocal(t.key) ? 'Whole-app journeys' : t.key);
 // Internal row keys (checkout:ios:en) and check ids read as words.
 function humanize(text, names) {
   return String(text == null ? '' : text)
-    .replace(/\b([\w-]+):(device|android|ios|huawei|web|mobile-web):([A-Za-z_-]+)\b/g,
+    .replace(/\b([\w-]+):(device|android|ios|huawei|web|mobile-web):([A-Za-z0-9_-]+)\b/g,
       (_, id, p, l) => `${names[id] || id} on ${place(p, l)}`)
     .replace(/\bjourney:([\w-]+)/g, (_, id) => names[id] || id)
     .replace(/\b(\w+)\.(\w+) differs on [^,]+/g, '$1 $2 is different from the other phone')
@@ -240,7 +240,7 @@ function problemsSection(p, dir, CATEGORIES, box, names, issueSkipped) {
       (ok ? live : dropped).push({ ...i, ticket: k });
     }
   }
-  const ROW = /^([\w-]+):(device|android|ios|huawei|web|mobile-web):([A-Za-z_-]+):\s*/;
+  const ROW = /^([\w-]+):(device|android|ios|huawei|web|mobile-web):([A-Za-z0-9_-]+):\s*/;
   const split = (i) => {
     const m = ROW.exec(i.title || '');
     const [id, plat, loc] = m ? [m[1], m[2], m[3]] : String(i.row || '').split(':');
@@ -250,13 +250,16 @@ function problemsSection(p, dir, CATEGORIES, box, names, issueSkipped) {
   };
   const item = (i) => {
     const { title, where } = split(i);
-    const shots = (i.evidence || []).filter(rel => IMAGE.test(rel) || VIDEO.test(rel)).length;
+    const ev = i.evidence || [];
+    const count = (n, one) => (n ? `${n} ${one}${n === 1 ? '' : 's'}` : '');
+    const proof = [count(ev.filter(rel => IMAGE.test(rel)).length, 'screenshot'), count(ev.filter(rel => VIDEO.test(rel)).length, 'recording'),
+      count(ev.filter(rel => !IMAGE.test(rel) && !VIDEO.test(rel)).length, 'file')].filter(Boolean).join(', ');
     return `
       <details class="prow ${esc(i.severity)}">
         <summary>
           <span class="pmain"><strong>${esc(title)}</strong>
             <span class="meta">${[where, CATEGORIES[i.category] || i.category, isLocal(i.ticket) ? '' : i.ticket].filter(Boolean).map(esc).join(' · ')}</span></span>
-          <span class="meta pcount">${shots ? `${shots} screenshot${shots === 1 ? '' : 's'}` : ''}</span>
+          <span class="meta pcount">${esc(proof)}</span>
           <span class="chev" aria-hidden="true"></span>
         </summary>
         <div class="pbody">
@@ -284,7 +287,7 @@ function problemsSection(p, dir, CATEGORIES, box, names, issueSkipped) {
     : '';
   return `
   <section class="card" id="issues"><h2>Problems found <span class="pill">${live.length}</span></h2>
-    ${live.length ? `<p class="meta">Open a problem to see what was expected, what happened and the screenshots.</p>${cards}` : '<p class="meta">No problems found so far. Every problem listed here comes with a screenshot or log that shows it.</p>'}${gone}
+    ${live.length ? `<p class="meta">Open a problem to see what was expected, what happened and the proof (screenshots, recordings or logs).</p>${cards}` : '<p class="meta">No problems found so far. Every problem listed here comes with a screenshot or log that shows it.</p>'}${gone}
     ${skipped ? `<p class="meta">${skipped} more found on skipped journeys are not counted.</p>` : ''}</section>`;
 }
 
