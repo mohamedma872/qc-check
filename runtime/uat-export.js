@@ -40,15 +40,6 @@ function embed(dir, rel) {
   return `data:${mime};base64,${fs.readFileSync(file).toString('base64')}`;
 }
 
-function builds(dir) {
-  try {
-    const b = JSON.parse(fs.readFileSync(path.join(dir, 'builds.json'), 'utf8'));
-    return (b.rows || []).filter(r => r.installed).map(r => `${D.platform(r.platform)} ${r.installed}`)
-      .filter((v, i, a) => a.indexOf(v) === i);
-  } catch (_) {
-    return [];
-  }
-}
 
 // ------------------------------------------------------------------ summary
 
@@ -63,7 +54,7 @@ function summary(p, dir) {
   const status = D.statusOf(p, overall, c, rows, open.length);
   const app = p.order.map(k => p.tickets[k].app).find(Boolean) || '';
   const tickets = p.order.filter(k => !D.isLocal(k));
-  const built = builds(dir);
+  const devices = D.useDevices(dir);
 
   const issues = [];
   let skippedIssues = 0;
@@ -178,7 +169,8 @@ function summary(p, dir) {
 </head>
 <body><main>
   <h1>${esc(app ? `${app} acceptance test` : 'Acceptance test')}</h1>
-  <div class="meta">${esc(tickets.length ? `${tickets.length} ticket${tickets.length === 1 ? '' : 's'}` : 'Whole-app journeys')} · test server: ${esc(p.env || '?')}${built.length ? ` · build: ${esc(built.join(', '))}` : ''} · ${esc(D.when(p.updatedAt))}</div>
+  <div class="meta">${esc(tickets.length ? `${tickets.length} ticket${tickets.length === 1 ? '' : 's'}` : 'Whole-app journeys')} · test server: ${esc(p.env || '?')} · ${esc(D.when(p.updatedAt))}</div>
+  ${devices.length ? `<div class="meta">Tested on: ${devices.map(d => esc(D.deviceLine(d))).join(' — ')}</div>` : ''}
 
   <section class="verdict ${status.cls}">
     <div><h2>${esc(status.title)}</h2><p>${esc(status.text)}</p></div>
