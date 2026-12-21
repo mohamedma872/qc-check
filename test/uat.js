@@ -296,6 +296,70 @@ test('serve shows the dashboard and evidence, and refuses paths outside the batc
   }
 });
 
+test('export: one HTML summary for product, a zip with everything for QA, and both from the live page', async () => {
+  const { host, batch } = makeHost();
+  fs.writeFileSync(path.join(batch, 'events', 'tok.log'), 'Authorization: Bearer abc.def\n');
+  const p = uat.emptyProgress('UAT-ABC-101', 'stage');
+  p.status = 'done';
+  p.order = ['ABC-101'];
+  p.tickets['ABC-101'] = {
+    ...uat.newTicket('ABC-101'), title: 'Cart badge', status: 'done', verdict: 'REJECT', reasons: ['I1 major: pay tapped twice'],
+    criteria: [{ id: 'AC1', text: 'badge shows', source: 'story' }],
+    checks: [{ id: 'C1', criterion: 'AC1', kind: 'criterion', title: 'badge visible', status: 'pass', evidence: ['screenshots/001-cart.png'] }],
+    issues: [
+      { id: 'I1', category: 'functional', severity: 'major', title: 'pay tapped twice', expected: 'one order', actual: 'two orders', evidence: ['screenshots/002-pay.png', 'events/tok.log'] },
+      { id: 'I2', category: 'ui', severity: 'minor', title: 'badge cut off', evidence: ['screenshots/001-cart.png'] },
+    ],
+  };
+  fs.writeFileSync(path.join(batch, 'progress.json'), JSON.stringify(p));
+  const ex = require('../runtime/uat-export.js');
+  const html = ex.summary(p, batch);
+  assert.match(html, /Not accepted/);
+  assert.match(html, /Must fix/);
+  assert.match(html, /Pay tapped twice[\s\S]*What happened[\s\S]*two orders/);
+  assert.match(html, /<img src="data:image\/png;base64,/, 'the screenshot is inside the file');
+  assert.match(html, /<ul class="minor"><li>Badge cut off/);
+  assert.doesNotMatch(html, /events\/|tok\.log|Bearer|https?:\/\//, 'no logs, paths or network loads');
+  const r = cli(host, batch, 'export', '--for', 'all');
+  assert.strictEqual(r.status, 0, r.out);
+  assert.match(r.out, /summary for product .*exports\/UAT-ABC-101-summary\.html/);
+  assert.match(r.out, /QA (zip|folder)/);
+  const made = r.out.match(/QA zip (.+\.zip)/);
+  if (made) {
+    const list = cp.spawnSync('unzip', ['-Z1', made[1]], { encoding: 'utf8' }).stdout;
+    for (const f of ['index.html', 'summary.html', 'report.md', 'report.json', 'screenshots/001-cart.png', 'events/tok.log', 'README.txt']) assert.ok(list.includes(f), f);
+    assert.ok(!list.includes('progress.json') && !list.includes('exports/'), 'no internal state, no earlier exports');
+  }
+  assert.strictEqual(cli(host, batch, 'export', '--for', 'boss').status, 1);
+  const page = require('../runtime/uat-dashboard.js').render(p, { dir: batch, live: true });
+  assert.match(page, /href="\/export\/summary"[^>]*>Summary for product/);
+  assert.match(page, /href="\/export\/qa"[^>]*>Everything for QA/);
+  assert.doesNotMatch(require('../runtime/uat-dashboard.js').render(p, { dir: batch }), /\/export\/summary/, 'the saved page has no server buttons');
+  const server = uat.createServer(batch);
+  await new Promise(res => server.listen(0, '127.0.0.1', res));
+  const get = u => new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port: server.address().port, path: u }, (res) => {
+      const parts = [];
+      res.on('data', c => parts.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(parts) }));
+    }).on('error', reject);
+  });
+  try {
+    const sum = await get('/export/summary');
+    assert.strictEqual(sum.status, 200);
+    assert.match(sum.headers['content-disposition'], /attachment; filename="UAT-ABC-101-summary\.html"/);
+    assert.match(sum.body.toString(), /Pay tapped twice/);
+    if (made) {
+      const zip = await get('/export/qa');
+      assert.strictEqual(zip.status, 200);
+      assert.strictEqual(zip.headers['content-type'], 'application/zip');
+      assert.strictEqual(zip.body.slice(0, 2).toString(), 'PK');
+    }
+  } finally {
+    server.close();
+  }
+});
+
 test('the quality gate recomputes UAT verdicts and requires evidence', () => {
   const { host, batch } = makeHost();
   cli(host, batch, 'init', 'ABC-101');

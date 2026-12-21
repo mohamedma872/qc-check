@@ -232,6 +232,20 @@ shows everything the report holds, plus every screenshot and recording in the
 batch folder, grouped by ticket and labelled with the check or issue it
 proves.
 
+To share the run, `node qc/uat.js export --for product|qa|all`, or the Share
+buttons on the live dashboard:
+
+- **product**: `exports/<batch>-summary.html`, one self-contained page with the
+  verdict, what needs a decision, the journeys on every phone and language, and
+  the serious problems with one screenshot each. It has no logs, ids or file
+  paths, and it prints to PDF from any browser.
+- **qa**: `exports/<batch>-qa.zip` holds the full dashboard (`index.html`), the
+  summary, `report.md`/`report.json`, the Jira drafts and all evidence. It works
+  offline once unzipped.
+
+Exports never include credentials. Share them only with the people the user
+names.
+
 ## Keep the run cheap
 
 The script builds the dashboard and the report, so they cost no tokens. You
