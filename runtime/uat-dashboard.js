@@ -267,34 +267,17 @@ function rowFacts(r, found, names) {
   return `<div class="rowfacts">${data.length ? `<div><span class="meta">Test data</span>${dataList(data)}</div>` : ''}${pathLine}${probs}</div>`;
 }
 
-function journeysSection(rows, box, dir, byRow = {}, names = {}) {
-  if (!rows.length) return '';
-  const journeys = [];
-  for (const r of rows) if (!journeys.some(j => j.id === r.id && j.ticket === r.ticket.key)) journeys.push({ id: r.id, ticket: r.ticket.key, def: r.def });
-  const placePill = (r) => {
-    const why = ['pass', 'none', 'skipped'].includes(r.state) ? STATUS[r.state]
-      : Object.keys(AXIS).filter(a => r[a] !== 'pass' && r[a] !== 'n/a').map(a => `${AXIS[a]}: ${STATUS[r[a]] || r[a]}`).join(', ');
-    return `<span class="dot-pill ${r.state}" title="${esc(`${rowPlace(r)}: ${why}`)}"><i></i>${esc(rowPlace(r))}</span>`;
-  };
-  const details = journeys.map((j) => {
-    const list = rows.filter(r => r.id === j.id && r.ticket.key === j.ticket);
-    const steps = (j.def.journey || []).map(s => esc(typeof s === 'string' ? s : JSON.stringify(s)));
-    return `
-    <details class="jrow">
-      <summary>
-        <span class="jname">${esc(j.def.name || j.id)}${journeyTag(j.def)}${new Set(rows.map(x => x.ticket.key)).size > 1 ? `<span class="meta"> · ${esc(isLocal(j.ticket) ? 'Whole app' : j.ticket)}</span>` : ''}</span>
-        <span class="jplaces">${list.map(placePill).join('')}</span>
-        <span class="chev" aria-hidden="true"></span>
-      </summary>
-      <div class="jbody">
-      ${steps.length ? `<p class="steps"><span class="meta">Steps</span> ${steps.join(' <span class="arrow">→</span> ')}</p>` : ''}
-      ${j.def.priority === 'P3' ? '<p class="meta">Priority P3: results are reported but do not block the verdict.</p>' : ''}
-      ${j.def.blockedUnless ? `<p class="meta">Needs before it can run: ${esc(j.def.blockedUnless)}</p>` : ''}
-      ${list.map(r => `
-      <section class="place ${r.state}" id="row-${esc(rowId(r))}">
-        <header><strong>${esc(rowPlace(r))}</strong><span class="chip ${r.state}">${STATUS[r.state]}</span></header>
+// One check's detail: what a square of the journey map opens in the side
+// panel (and what "Found in" links to).
+function checkPanel(r, j, box, dir, found, names) {
+  const steps = (j.def.journey || []).map(s => esc(typeof s === 'string' ? s : JSON.stringify(s)));
+  return `
+      <section class="place cellpanel ${r.state}" id="row-${esc(rowId(r))}">
+        <header><span><strong>${esc(j.def.name || j.id)}</strong> <span class="meta">${esc(rowPlace(r))}</span></span><span class="chip ${r.state}">${STATUS[r.state]}</span></header>
+        ${steps.length ? `<p class="steps pad"><span class="meta">Steps</span> ${steps.join(' <span class="arrow">→</span> ')}</p>` : ''}
+        ${j.def.priority === 'P3' ? '<p class="meta pad">Priority P3: results are reported but do not block the verdict.</p>' : ''}
         ${r.state === 'skipped' ? `<p class="meta pad">Skipped on purpose: ${esc(r.skipped.reason)}</p>` : r.state === 'none' ? `<p class="meta pad">Not tested yet.${r.needs ? ` Waiting for: ${esc(r.needs)}` : ''}</p>` : `
-        ${rowFacts(r, byRow[`${r.ticket.key}|${r.key}`] || [], names)}
+        ${rowFacts(r, found, names)}
         <div class="aspects">${Object.keys(AXIS).map((a) => {
           const d = r.details[a] || {};
           const note = [d.note, a === 'business' ? (r.differences || []).join(', ') : ''].filter(Boolean).join(', ');
@@ -304,18 +287,169 @@ function journeysSection(rows, box, dir, byRow = {}, names = {}) {
             <div class="anote">${note ? `<p>${esc(humanize(note, {}))}</p>` : ''}<div class="evidence">${(d.evidence || []).map(rel => box.thumb(rel, dir, `${j.def.name || j.id} · ${place(r.platform, r.locale)} · ${AXIS[a]}`)).join(' ')}</div></div>
           </div>`;
         }).join('')}</div>`}
-      </section>`).join('')}
-      </div>
-    </details>`;
+      </section>`;
+}
+
+// What a square of the journey map says: its state, and how many bugs were
+// written up on it, by the worst one.
+function cellLabel(r, found) {
+  const n = found.length;
+  const worst = ['critical', 'major'].find(sev => found.some(i => i.severity === sev));
+  if (r.state === 'none') return { cls: r.mode === 'walk' ? 'walk' : 'none', text: r.mode === 'walk' ? 'Look only' : '–' };
+  if (r.state === 'skipped') return { cls: 'skipped', text: 'Skipped' };
+  if (r.state === 'blocked') return { cls: 'blocked', text: n ? `Couldn't check · ${n} bug${n === 1 ? '' : 's'}` : "Couldn't check" };
+  if (r.state === 'pass') return { cls: 'pass', text: n ? `OK · ${n} note${n === 1 ? '' : 's'}` : 'OK' };
+  if (worst === 'critical') return { cls: 'fail critical', text: `Blocks release · ${n}` };
+  if (worst === 'major') return { cls: 'fail major', text: `Must fix · ${n}` };
+  return { cls: 'fail', text: n ? `${n} bug${n === 1 ? '' : 's'}` : 'Problem' };
+}
+
+// The journey map: every journey against every phone and language, one
+// square per check. A square opens that check in the side panel.
+function journeysSection(rows, box, dir, byRow = {}, names = {}) {
+  if (!rows.length) return '';
+  const journeys = [];
+  for (const r of rows) if (!journeys.some(j => j.id === r.id && j.ticket === r.ticket.key)) journeys.push({ id: r.id, ticket: r.ticket.key, def: r.def });
+  const columns = [];
+  for (const r of rows) if (!columns.some(c => c.platform === r.platform && c.locale === r.locale)) columns.push({ platform: r.platform, locale: r.locale });
+  // Grouped by phone, then language, each in the order the plan has them.
+  const firstOf = key => rows.findIndex(r => key(r));
+  columns.sort((a, b) => firstOf(r => r.platform === a.platform) - firstOf(r => r.platform === b.platform)
+    || firstOf(r => r.locale === a.locale) - firstOf(r => r.locale === b.locale));
+  const many = new Set(rows.map(x => x.ticket.key)).size > 1;
+  const foundOf = r => byRow[`${r.ticket.key}|${r.key}`] || [];
+  const lines = journeys.map((j) => {
+    const list = rows.filter(r => r.id === j.id && r.ticket.key === j.ticket);
+    const flags = [list.some(r => r.state === 'fail' || foundOf(r).length) ? 'hb' : '', list.some(r => r.state === 'blocked') ? 'hc' : '',
+      j.def.priority === 'P1' || (!j.def.priority && j.def.critical) ? 'key' : ''].filter(Boolean).join(' ');
+    const cells = columns.map((c) => {
+      const r = list.find(x => x.platform === c.platform && x.locale === c.locale);
+      if (!r) return '<td><span class="cell planned">Not planned</span></td>';
+      const l = cellLabel(r, foundOf(r));
+      const why = r.needs && r.state === 'none' ? `Waiting for: ${r.needs}` : STATUS[r.state];
+      return `<td><a class="cell ${l.cls}" href="#row-${esc(rowId(r))}" title="${esc(`${j.def.name || j.id} · ${rowPlace(r)}: ${why}`)}">${esc(l.text)}</a></td>`;
+    }).join('');
+    const needs = j.def.blockedUnless ? ` <span class="needs" title="${esc(`Waiting for: ${j.def.blockedUnless}`)}">Needs data</span>` : '';
+    const ticket = many ? `<span class="meta">${esc(isLocal(j.ticket) ? 'Whole app' : j.ticket)}</span>` : '';
+    return `<tr class="${flags}"><th scope="row"><span class="jname">${esc(j.def.name || j.id)}${journeyTag(j.def)}${needs}</span>${ticket}</th>${cells}</tr>`;
   }).join('');
-  const legend = [['pass', 'everything checked is fine'], ['fail', 'something is wrong'], ['blocked', 'a part could not be checked'],
-    ...(rows.some(r => r.state === 'skipped') ? [['skipped', 'left out of this run on purpose']] : []),
-    ...(rows.some(r => r.state === 'none') ? [['none', 'not tested yet']] : [])];
+  const panels = [];
+  for (const j of journeys) for (const r of rows.filter(x => x.id === j.id && x.ticket.key === j.ticket)) panels.push(checkPanel(r, j, box, dir, foundOf(r), names));
+  const n = st => rows.filter(r => r.state === st).length;
+  const filters = [['all', `All ${journeys.length}`], ['hb', 'With bugs'], ['hc', "Couldn't check"], ['key', 'Key journeys']]
+    .map(([id, label], i) => `<input type="radio" name="jf" id="jf-${id}" class="sr"${i ? '' : ' checked'}><label for="jf-${id}">${esc(label)}</label>`).join('');
   return `
-  <section class="card" id="journeys"><h2>Journeys</h2>
-    <p class="meta">Each journey is tested on every phone and language. Open one to see how it works, how it looks, the tracking, and the screenshots.</p>
-    <ul class="legend">${legend.map(([st, text]) => `<li><span class="dot-pill ${st}"><i></i>${STATUS[st]}</span> ${text}</li>`).join('')}</ul>
-    <div class="jlist">${details}</div>
+  <section class="card" id="journeys"><h2>Journey map</h2>
+    <p class="meta">Each square is one check: a journey on one phone in one language. Choose a square to see how it works, how it looks, the tracking, the test data and the screenshots.</p>
+    <ul class="legend">
+      <li><span class="cell pass">OK</span> everything checked is fine</li>
+      <li><span class="cell fail">2 bugs</span> something is wrong</li>
+      <li><span class="cell blocked">Couldn't check</span> missing data or access</li>
+      <li><span class="cell none">–</span> not tested yet</li>
+      ${rows.some(r => r.mode === 'walk') ? '<li><span class="cell walk">Look only</span> screen walk in that language</li>' : ''}
+      ${n('skipped') ? '<li><span class="cell skipped">Skipped</span> left out of this run on purpose</li>' : ''}
+    </ul>
+    <div class="jmapwrap">
+      <div class="jmap">
+        <div class="jfilters" role="group" aria-label="Show journeys">${filters}</div>
+        <div class="scroll"><table class="grid jgrid"><thead><tr><th scope="col">Journey</th>${columns.map(c => `<th scope="col">${esc(place(c.platform, c.locale))}</th>`).join('')}</tr></thead>
+        <tbody>${lines}</tbody></table></div>
+      </div>
+      <aside class="jpanel" aria-label="Selected check">
+        <p class="meta jhint">Choose a square on the map to see that check here.</p>
+        ${panels.join('')}
+      </aside>
+    </div>
+  </section>`;
+}
+
+// Open problems that are the same bug seen on more than one phone or
+// language: same journey, and titles that share most of their words.
+const STOP = new Set(['the', 'and', 'for', 'with', 'shows', 'show', 'instead', 'from', 'not', 'are', 'its', 'when', 'than', 'this', 'that', 'has', 'into', 'out', 'after']);
+function words(title) {
+  return new Set(String(title).toLowerCase().replace(/\((?:r\d+\s+)?i\d+\)/g, ' ').replace(/['"‘’“”]/g, '')
+    .split(/[^a-z0-9_.]+/).map(w => w.replace(/^\.+|\.+$/g, '')).filter(w => w.length > 2 && !STOP.has(w)));
+}
+function bugGroups(live, names) {
+  const items = live.map(i => ({ i, row: issueRow(i), id: issueRow(i).split(':')[0], words: words(issueParts(i, names).title) }));
+  const parent = items.map((_, n) => n);
+  const root = n => (parent[n] === n ? n : (parent[n] = root(parent[n])));
+  for (let a = 0; a < items.length; a++) {
+    for (let b = a + 1; b < items.length; b++) {
+      const x = items[a];
+      const y = items[b];
+      if (!x.id || x.id !== y.id || x.row === y.row || x.i.ticket !== y.i.ticket) continue;
+      const shared = [...x.words].filter(w => y.words.has(w)).length;
+      const union = new Set([...x.words, ...y.words]).size;
+      if (union && shared / union >= 0.5) parent[root(b)] = root(a);
+    }
+  }
+  const groups = new Map();
+  items.forEach((it, n) => {
+    const k = root(n);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(it.i);
+  });
+  const rank = { critical: 0, major: 1, minor: 2 };
+  return [...groups.values()].map((list) => {
+    const sorted = list.slice().sort((a, b) => (rank[a.severity] ?? 3) - (rank[b.severity] ?? 3));
+    return { first: sorted[0], severity: sorted[0].severity, list, places: [...new Set(list.map(i => issueParts(i, names).place).filter(Boolean))] };
+  });
+}
+
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+// The top of a journey run: can we release, how far testing is, the bugs by
+// what they mean for the release, and what to fix first.
+function releaseSection(p, overall, rows, live, names, open, CATEGORIES) {
+  const counted = rows.filter(r => r.state !== 'skipped');
+  const total = counted.length;
+  const n = st => counted.filter(r => r.state === st).length;
+  const done = total - n('none');
+  const pct = total ? Math.round((done / total) * 100) : 0;
+  const groups = bugGroups(live, names);
+  const by = sev => groups.filter(g => g.severity === sev);
+  const [crit, maj, min] = ['critical', 'major', 'minor'].map(sev => by(sev).length);
+  const shared = groups.filter(g => g.list.length > 1).length;
+  let cls = 'run';
+  let head;
+  let text;
+  if (p.status === 'done') {
+    if (overall === 'PASS') { cls = 'ok'; head = 'Yes. Every check passed.'; text = 'Every journey works on every phone and language tested.'; }
+    else if (overall === 'FAIL') { cls = 'bad'; head = crit ? `No. ${plural(crit, 'bug')} ${crit === 1 ? 'blocks' : 'block'} the release.` : `No. ${plural(maj, 'bug')} must be fixed first.`; text = 'The bugs to fix are listed below, the worst first.'; }
+    else { cls = 'warn'; head = 'Not yet. A decision is needed.'; text = `${plural(open || 1, 'thing')} need${open === 1 ? 's' : ''} an answer from the team before this can be accepted.`; }
+  } else {
+    head = `Not yet. Testing is ${pct}% done.`;
+    text = `So far ${plural(crit, 'bug')} ${crit === 1 ? 'blocks' : 'block'} the release and ${plural(maj, 'bug')} must be fixed. ${total - done} of ${total} checks still have to run, so this answer can still change.`;
+  }
+  const seg = (st, color) => (n(st) ? `<span class="seg ${color}" style="width:${((n(st) / (total || 1)) * 100).toFixed(2)}%"></span>` : '');
+  const legend = [['pass', 'ok', 'OK'], ['fail', 'bad', 'with a problem'], ['blocked', 'warn', "couldn't check"], ['none', 'muted', 'not yet']]
+    .filter(([st]) => st !== 'blocked' || n(st)).map(([st, color, label]) => `<li><i class="${color}"></i>${n(st)} ${label}</li>`).join('');
+  const card = (sev, count, note) => `<a class="bugcard ${sev}${count ? ' has' : ''}" href="#issues"><b>${count}</b><span>${esc(SEVERITY[sev])}</span><span class="meta">${note}</span></a>`;
+  const groupWhere = g => [...new Set(g.list.map(i => issueParts(i, names).journey).filter(Boolean))].join(', ');
+  const top = groups.filter(g => g.severity !== 'minor').sort((a, b) => (a.severity === 'critical' ? -1 : 0) - (b.severity === 'critical' ? -1 : 0));
+  const byCat = {};
+  for (const g of by('minor')) (byCat[g.first.category] = byCat[g.first.category] || []).push(g);
+  const cats = Object.entries(byCat).sort((a, b) => b[1].length - a[1].length).slice(0, 4);
+  const fix = [
+    ...top.slice(0, 5).map(g => `<li class="fix ${esc(g.severity)}"><span class="sev ${esc(g.severity)}">${esc(SEVERITY[g.severity])}</span><div><a href="#${esc(issueAnchor(g.first))}"><strong>${esc(issueParts(g.first, names).title)}</strong></a><div class="meta">${esc([groupWhere(g), g.places.join(', ')].filter(Boolean).join(' · '))}</div></div></li>`),
+    ...cats.map(([cat, list]) => `<li class="fix minor"><span class="sev minor">Minor × ${list.length}</span><div><strong>${esc(CATEGORIES[cat] || cat)}</strong><div class="meta">${esc(list.slice(0, 3).map(g => issueParts(g.first, names).title).join(' · '))}${list.length > 3 ? ` · and ${list.length - 3} more` : ''}</div></div></li>`),
+  ].join('');
+  return `
+  <section class="status release ${cls}" id="summary">
+    <div class="ask">Can we release?</div>
+    <h2>${esc(head)}</h2>
+    <p>${esc(text)}</p>
+    <div class="progress">
+      <div class="pline"><strong>${done} of ${total} checks done</strong><span class="meta">A check is one journey, on one phone, in one language</span></div>
+      <div class="sbar" role="img" aria-label="${esc(`${n('pass')} OK, ${n('fail')} with a problem, ${n('blocked')} could not check, ${n('none')} not yet`)}">${seg('pass', 'ok')}${seg('fail', 'bad')}${seg('blocked', 'warn')}</div>
+      <ul class="slegend">${legend}</ul>
+    </div>
+  </section>
+  <section class="card bugs" id="bugs">
+    <div class="bhead"><h2>${plural(groups.length, 'bug')} found</h2><span class="meta">${shared ? `A bug seen on more than one phone or language counts once (${shared} ${shared === 1 ? 'is' : 'are'})` : 'Each bug counts once'}</span></div>
+    <div class="bugcards">${card('critical', crit, 'Crash, lost money, a journey that can’t finish')}${card('major', maj, 'Works, but wrong for the customer')}${card('minor', min, 'Text, layout, tracking gaps')}</div>
+    ${fix ? `<h3>Fix first</h3><ul class="fixlist">${fix}</ul><a class="more" href="#issues">All ${plural(groups.length, 'bug')}, with screenshots</a>` : ''}
   </section>`;
 }
 
@@ -609,8 +743,8 @@ function render(p, { dir = null, live = false, record = false } = {}) {
   const box = lightboxes();
   const devices = useDevices(dir);
   // The same count as the Problems found heading: open, with their proof.
-  const bugCount = p.order.reduce((n, k) => n + p.tickets[k].issues.filter(i => !i.waived && !issueSkipped(p.tickets[k], i)
-    && (!dir || ((i.evidence || []).length && i.evidence.every(rel => fs.existsSync(path.join(dir, rel)))))).length, 0);
+  const liveIssues = p.order.flatMap(k => p.tickets[k].issues.filter(i => !i.waived && !issueSkipped(p.tickets[k], i)
+    && (!dir || ((i.evidence || []).length && i.evidence.every(rel => fs.existsSync(path.join(dir, rel)))))).map(i => ({ ...i, ticket: k })));
   const names = journeyNames(p);
   const rows = journeyData(p, dir);
   const status = statusOf(p, overall, c, rows, open.length);
@@ -628,10 +762,10 @@ function render(p, { dir = null, live = false, record = false } = {}) {
   const refresh = p.status === 'done' ? '' : `<meta http-equiv="refresh" content="${live ? 10 : 30}">`;
   const body = [
     setupBlocker(p),
-    `<section class="status ${status.cls}" id="summary">
+    rows.length ? releaseSection(p, overall, rows, liveIssues, names, open.length, CATEGORIES) : `<section class="status ${status.cls}" id="summary">
       <div><h2>${esc(status.title)}</h2><p>${esc(status.text)}</p>
       ${status.pct != null ? `<div class="bar" role="progressbar" aria-valuenow="${status.pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${status.pct}%"></span></div>` : ''}</div>
-      <div class="counters" aria-label="Totals">${counters(c, rows).map(([cls, v, label]) => `<div class="counter ${cls}"><b>${v}</b>${esc(label)}</div>`).join('')}${rows.length ? `<a class="counter bugs" href="#issues"><b>${bugCount}</b>Bugs written up</a>` : ''}</div>
+      <div class="counters" aria-label="Totals">${counters(c, rows).map(([cls, v, label]) => `<div class="counter ${cls}"><b>${v}</b>${esc(label)}</div>`).join('')}</div>
     </section>`,
     needs,
     now,
@@ -718,6 +852,51 @@ ${refresh}
   .chev { width:8px; height:8px; border-right:2px solid var(--muted); border-bottom:2px solid var(--muted); transform:rotate(-45deg); justify-self:center; transition:transform .15s; }
   details[open] > summary .chev { transform:rotate(45deg); }
   .jbody { padding:14px; display:grid; gap:12px; }
+  .release { display:block; border-left-width:6px; }
+  .release .ask { font-size:12px; font-weight:700; letter-spacing:.05em; text-transform:uppercase; color:var(--muted); }
+  .release h2 { font-size:28px; line-height:1.2; margin:6px 0 4px; }
+  .release p { margin:0 0 14px; max-width:780px; color:var(--text); }
+  .progress .pline { display:flex; flex-wrap:wrap; justify-content:space-between; gap:6px 16px; font-size:14px; margin-bottom:8px; }
+  .sbar { display:flex; height:12px; border-radius:6px; overflow:hidden; background:var(--none-bg); }
+  .sbar .seg.ok, .slegend i.ok { background:var(--ok); } .sbar .seg.bad, .slegend i.bad { background:var(--bad); } .sbar .seg.warn, .slegend i.warn { background:var(--warn); } .slegend i.muted { background:#c4cad3; }
+  .slegend { list-style:none; padding:0; margin:10px 0 0; display:flex; flex-wrap:wrap; gap:6px 20px; font-size:14px; }
+  .slegend li { display:flex; align-items:center; gap:6px; } .slegend i { width:10px; height:10px; border-radius:3px; display:inline-block; }
+  .bugs .bhead { display:flex; flex-wrap:wrap; gap:6px 16px; align-items:baseline; justify-content:space-between; }
+  .bugcards { display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:10px; margin:12px 0 4px; }
+  .bugcard { display:flex; flex-direction:column; gap:2px; border:1px solid var(--line); border-radius:12px; padding:14px 16px; text-decoration:none; color:var(--text); }
+  .bugcard b { font-size:28px; line-height:1.1; } .bugcard > span:not(.meta) { font-weight:600; }
+  .bugcard.critical.has { background:var(--bad-bg); border-color:var(--bad); } .bugcard.critical.has b { color:var(--bad); }
+  .bugcard.major.has { background:var(--warn-bg); } .bugcard.major.has b { color:var(--warn); }
+  .bugcard:hover { border-color:var(--run); }
+  .fixlist { list-style:none; padding:0; margin:6px 0 10px; display:grid; gap:8px; }
+  .fix { display:flex; gap:12px; align-items:flex-start; padding:10px 12px; border-radius:10px; background:var(--bg); }
+  .fix.critical { background:var(--bad-bg); } .fix.major { background:var(--warn-bg); }
+  .fix > .sev { flex:none; } .fix a { color:var(--text); }
+  .more { font-weight:600; font-size:14px; }
+  .jmapwrap { display:flex; flex-wrap:wrap; gap:16px; align-items:flex-start; }
+  .jmap { flex:999 1 540px; min-width:0; }
+  .jpanel { flex:1 1 400px; min-width:0; position:sticky; top:12px; max-height:calc(100vh - 24px); overflow:auto; }
+  .jfilters { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px; }
+  .sr { position:absolute; opacity:0; width:1px; height:1px; }
+  .jfilters label { cursor:pointer; font-size:13px; font-weight:600; border:1px solid var(--line); border-radius:999px; padding:7px 14px; background:var(--card); }
+  .jfilters .sr:checked + label { background:var(--text); color:var(--card); border-color:var(--text); }
+  .jfilters .sr:focus-visible + label { outline:2px solid var(--run); outline-offset:2px; }
+  .jmap:has(#jf-hb:checked) tbody tr:not(.hb), .jmap:has(#jf-hc:checked) tbody tr:not(.hc), .jmap:has(#jf-key:checked) tbody tr:not(.key) { display:none; }
+  table.jgrid th[scope="row"] { min-width:180px; } table.jgrid th[scope="row"] .meta { display:block; font-weight:400; }
+  table.jgrid td { padding:6px; }
+  .cell { display:flex; align-items:center; justify-content:center; min-height:34px; min-width:92px; padding:4px 8px; border-radius:8px; font-size:13px; font-weight:600; text-decoration:none; white-space:nowrap; background:var(--none-bg); color:var(--none); border:1px solid transparent; }
+  .legend .cell { display:inline-flex; min-height:24px; min-width:0; }
+  .cell.pass { background:var(--ok-bg); color:var(--ok); } .cell.fail { background:var(--bad-bg); color:var(--bad); }
+  .cell.fail.major { border-color:var(--warn); } .cell.fail.critical { background:var(--bad); color:#fff; }
+  .cell.blocked { background:var(--warn-bg); color:var(--warn); } .cell.walk { background:transparent; border:1px dashed var(--line); }
+  .cell.skipped { background:transparent; border:1px dashed var(--line); } .cell.planned { background:transparent; font-weight:400; }
+  a.cell:hover, a.cell.sel { outline:2px solid var(--run); outline-offset:1px; }
+  .cellpanel { display:none; } .cellpanel.on, .cellpanel:target { display:block; }
+  .jpanel.js .cellpanel:target:not(.on) { display:none; }
+  .jpanel:has(.cellpanel.on) .jhint, .jpanel:has(.cellpanel:target) .jhint { display:none; }
+  .jpanel .aspect { grid-template-columns:110px minmax(0,1fr); } .jpanel .anote { grid-column:1 / -1; }
+  .pad { padding:8px 14px; margin:0; }
+  .needs { font-size:11px; font-weight:600; color:var(--warn); background:var(--warn-bg); border-radius:4px; padding:1px 6px; margin-left:6px; white-space:nowrap; cursor:help; }
   p.steps { margin:0; font-size:14px; } p.steps .meta { margin-right:6px; } .arrow { color:var(--muted); margin:0 4px; }
   section.place { border:1px solid var(--line); border-radius:10px; overflow:hidden; background:var(--card); }
   section.place > header { display:flex; justify-content:space-between; align-items:center; padding:8px 14px; background:var(--bg); border-bottom:1px solid var(--line); border-left:4px solid var(--none); }
@@ -814,10 +993,26 @@ ${refresh}
 // Links between a journey result and its problems open the closed sections
 // on the way, and survive the page's own refresh through the address hash.
 (function () {
+  // The journey map's side panel shows one check at a time.
+  var panel = document.querySelector('.jpanel');
+  function select(el, quiet) {
+    var all = document.querySelectorAll('.cellpanel.on, a.cell.sel');
+    for (var i = 0; i < all.length; i++) all[i].classList.remove('on', 'sel');
+    el.classList.add('on');
+    var cell = document.querySelector('a.cell[href="#' + el.id + '"]');
+    if (cell) cell.classList.add('sel');
+    if (!quiet && window.matchMedia('(max-width: 900px)').matches) el.scrollIntoView({ block: 'start' });
+  }
+  if (panel) {
+    panel.classList.add('js');
+    var first = panel.querySelector('.cellpanel.fail') || panel.querySelector('.cellpanel.blocked') || panel.querySelector('.cellpanel.pass');
+    if (first && !(location.hash && location.hash.indexOf('#row-') === 0)) select(first, true);
+  }
   function openTo(hash) {
     var el = hash && hash.length > 1 && document.getElementById(hash.slice(1));
     if (!el) return;
     for (var d = el; d; d = d.parentElement) if (d.tagName === 'DETAILS') d.open = true;
+    if (el.classList.contains('cellpanel')) { select(el); return; }
     el.scrollIntoView({ block: 'start' });
     el.classList.add('flash');
     setTimeout(function () { el.classList.remove('flash'); }, 1600);
@@ -837,4 +1032,4 @@ ${refresh}
 `;
 }
 
-module.exports = { issueRow, rowData, render, esc, href, collectShots, humanize, language, place, platform, testedOn, useDevices, deviceLine, when, journeyData, journeyNames, issueParts, statusOf, counters, STATUS, SEVERITY, AXIS, IMAGE, VIDEO, isLocal };
+module.exports = { bugGroups, issueRow, rowData, render, esc, href, collectShots, humanize, language, place, platform, testedOn, useDevices, deviceLine, when, journeyData, journeyNames, issueParts, statusOf, counters, STATUS, SEVERITY, AXIS, IMAGE, VIDEO, isLocal };

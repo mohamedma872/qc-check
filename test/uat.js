@@ -705,9 +705,18 @@ test('a journey result shows its test data, screens and problems, linked both wa
   assert.match(problems, /Found in <a href="#row-LOCAL_FLOW-cart-android-en">Product to cart · Android · English<\/a>/);
   assert.match(problems, /<dt>Test data<\/dt><dd><dl class="tdata">[\s\S]*RHOB3444/);
   assert.match(html, /<script>[\s\S]*openTo\(location\.hash\)/, 'links open the closed sections');
-  assert.match(html, /<b>1<\/b>Results with a problem/, 'the top counters count results');
-  assert.match(html, /<a class="counter bugs" href="#issues"><b>1<\/b>Bugs written up<\/a>/, 'and the bugs separately');
-  assert.match(html, /of 2 journey results done/);
+  // The top answers "can we release?", counts checks in one bar and bugs by what they mean for the release.
+  assert.match(html, /Can we release\?<\/div>\s*<h2>Not yet\. Testing is 50% done\.<\/h2>/);
+  assert.match(html, /So far 0 bugs block the release and 1 bug must be fixed\. 1 of 2 checks still have to run/);
+  assert.match(html, /<strong>1 of 2 checks done<\/strong>/);
+  assert.match(html, /<h2>1 bug found<\/h2>/);
+  assert.match(html, /<a class="bugcard major has" href="#issues"><b>1<\/b><span>Must fix<\/span>/);
+  assert.match(html, /Fix first[\s\S]*<a href="#issue-LOCAL_FLOW-I7"><strong>Tamara instalments too high<\/strong><\/a>/);
+  // The journey map: one square per check, the bugs on it, opening the check in the side panel.
+  assert.match(journeys, /<a class="cell fail major" href="#row-LOCAL_FLOW-cart-android-en"[^>]*>Must fix · 1<\/a>/);
+  assert.match(journeys, /<a class="cell none" href="#row-LOCAL_FLOW-cart-ios-en"[^>]*>–<\/a>/);
+  assert.match(journeys, /<section class="place cellpanel fail" id="row-LOCAL_FLOW-cart-android-en">/);
+  assert.match(journeys, /<tr class="hb">/, 'the row is found by the With bugs filter');
   const sum = require('../runtime/uat-export.js').summary(p, batch);
   assert.match(sum, /<dt>Test data<\/dt><dd>Account: qa@example\.com · Address: RHOB3444 · Product code: SKU1 · Cart total: 159\.00<\/dd>/);
   // A failed result with nothing written up yet says so, in the row and in Problems.
@@ -716,6 +725,23 @@ test('a journey result shows its test data, screens and problems, linked both wa
   assert.match(bare, /The problem here is not written up yet/);
   assert.match(bare, /1 journey results show a problem that is not written up here yet/);
   assert.doesNotMatch(bare, /No problems found so far/);
+});
+
+test('a bug seen on several phones or languages counts once', () => {
+  const issue = (id, row, title, severity = 'minor') => ({ id, ticket: 'LOCAL_FLOW', severity, category: 'localization', title: `${row}: ${title}` });
+  const groups = dashboard.bugGroups([
+    issue('I1', 'sign-in:android:en', 'Raw key "nice.user.login.continue.with.text" on the sign-in form (r2 I19)'),
+    issue('I6', 'sign-in:ios:en', "Sign-in form shows raw key 'nice.user.login.continue.with.text' (r2 I1)"),
+    issue('I9', 'sign-in:ios:ar', 'Raw key nice.user.login.continue.with.text on the sign-in form', 'major'),
+    issue('I2', 'search:android:en', 'Raw key "nice.user.login.continue.with.text" on the sign-in form'),
+    issue('I3', 'sign-in:android:en', 'Sign-in success toast shows raw key "nice.user.login.success.label"'),
+  ], {});
+  const of = id => groups.find(g => g.list.some(i => i.id === id));
+  assert.strictEqual(groups.length, 3);
+  assert.deepStrictEqual(of('I1').list.map(i => i.id).sort(), ['I1', 'I6', 'I9'], 'same journey, other phones and languages');
+  assert.strictEqual(of('I1').severity, 'major', 'the group takes its worst severity');
+  assert.notStrictEqual(of('I2'), of('I1'), 'another journey is another bug');
+  assert.notStrictEqual(of('I3'), of('I1'), 'the same row is never merged with itself');
 });
 
 test('Tested on: the devices used, with OS version and build, and OS-named result labels', () => {
