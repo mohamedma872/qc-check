@@ -99,6 +99,38 @@ test('a Firebase line cut by logcat keeps the values before the cut, and what wa
   assert.strictEqual(funnel.verify({ id: 'm', steps: [{ event: 'begin_checkout' }, { event: 'purchase' }] }, events).status, 'FAIL', 'a step not sent still fails');
 });
 
+test('a cut Firebase line takes its missing values from the upload block of the same event', () => {
+  const at = (ts, text) => `         ${ts}  1503 24255 V FA-SVC  : ${text}`;
+  const block = (ts, ms, currency) => [
+    '    event {', '      name: view_item', `      timestamp_millis: ${ms}`,
+    '      param {', '        name: ga_event_origin(_o)', '        string_value: app', '      }',
+    '      param {', '        name: currency', `        string_value: ${currency}`, '      }',
+    '      param {', '        name: value', '        double_value: 149.0', '      }',
+    '      param {', '        name: items', '        param {', '          param {',
+    '            name: item_id', '            string_value: 9100116075', '          }', '        }', '      }',
+    '    }',
+  ].map(l => at(ts, l));
+  const cutLine = ts => at(ts, 'Logging event: origin=app,name=view_item,params=Bundle[{origin=plp, ga_event_origin(_o)=app, ga_scr');
+  const log = [
+    at('1797857000.000', '  user_property {'), at('1797857000.000', '    name: currency'), at('1797857000.000', '    string_value: USD'), at('1797857000.000', '  }'),
+    cutLine('1797857374.357'),
+    cutLine('1797857390.000'),
+    ...block('1797857375.221', 1797857374329, 'SAR'),
+    ...block('1797857375.300', 1797857300000, 'EUR'),
+  ].join('\n');
+  const blocks = funnel.uploadBlocks(log.split('\n'));
+  assert.strictEqual(blocks.length, 2, 'only event blocks, not user properties');
+  assert.match(blocks[0].params.items, /item_id=9100116075/);
+  const events = funnel.parseEvents(log);
+  assert.strictEqual(events.length, 2, 'upload blocks fill events, they are not events of their own');
+  assert.deepStrictEqual([events[0].params.currency, events[0].params.value, events[0].params.origin], ['SAR', '149.0', 'plp']);
+  assert.ok(!events[0].cut && events[0].filledFromUpload);
+  assert.ok(events[1].cut, 'no block within a few seconds: the second line stays cut');
+  const f = { id: 'v', steps: [{ event: 'view_item', params: { currency: 'SAR', value: '*' } }] };
+  assert.strictEqual(funnel.verify(f, events).status, 'PASS');
+  assert.strictEqual(funnel.verify({ id: 'v', steps: [{ event: 'view_item', params: { currency: 'USD' } }] }, events.slice(0, 1)).status, 'FAIL', 'a value from the block that is wrong still fails');
+});
+
 test('expected values: literal, any, absent, oneOf, pattern', () => {
   const m = (expected, value) => funnel.valueMatches(expected, value === undefined ? {} : { k: value }, 'k');
   assert.ok(m(10, '10'));
