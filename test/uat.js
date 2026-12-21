@@ -213,6 +213,28 @@ test('the dashboard escapes text, shows what setup is missing first and holds St
   assert.doesNotMatch(html, /https?:\/\//, 'the page loads nothing from the network');
 });
 
+test('a problem title loses its row key, digits in the language included, and its proof is counted by kind', () => {
+  const { batch } = makeHost();
+  fs.mkdirSync(path.join(batch, 'recordings'), { recursive: true });
+  fs.writeFileSync(path.join(batch, 'recordings', 'pay.mp4'), 'mp4');
+  fs.mkdirSync(path.join(batch, 'events'), { recursive: true });
+  fs.writeFileSync(path.join(batch, 'events', 'pay.log'), 'log');
+  const p = uat.emptyProgress('UAT-LOCAL_FLOW-1', 'dev');
+  p.order = ['LOCAL_FLOW'];
+  p.tickets.LOCAL_FLOW = {
+    ...uat.newTicket('LOCAL_FLOW'), status: 'done', verdict: 'REJECT',
+    issues: [{ id: 'I1', category: 'functional', severity: 'major', title: 'checkout:ios:es-419: pay button does nothing',
+      evidence: ['screenshots/001-cart.png', 'screenshots/002-pay.png', 'recordings/pay.mp4', 'events/pay.log'] }],
+  };
+  const html = dashboard.render(p, { dir: batch });
+  const start = html.indexOf('id="issues"');
+  const issues = html.slice(start, html.indexOf('</section>', start));
+  assert.match(issues, /<strong>Pay button does nothing<\/strong>/);
+  assert.doesNotMatch(issues, /checkout:ios:es-419/);
+  assert.match(issues, /checkout · iPhone · /);
+  assert.match(issues, /2 screenshots, 1 recording, 1 file/);
+});
+
 test('the dashboard shows every screenshot and everything the report holds', () => {
   const { batch } = makeHost();
   fs.writeFileSync(path.join(batch, 'screenshots', '003-extra.png'), 'png');
