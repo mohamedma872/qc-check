@@ -64,7 +64,8 @@ function summary(p, dir) {
       if (i.waived) { waived.push({ ...i, ...D.issueParts(i, names) }); continue; }
       if (issueSkipped(p.tickets[k], i)) { skippedIssues += 1; continue; }
       if (!(i.evidence || []).length || !i.evidence.every(rel => fs.existsSync(path.join(dir, rel)))) continue;
-      issues.push({ ...i, ticket: k, ...D.issueParts(i, names) });
+      const row = rows.find(r => r.ticket.key === k && r.key === D.issueRow(i));
+      issues.push({ ...i, ticket: k, ...D.issueParts(i, names), data: row ? D.rowData(row) : [] });
     }
   }
   const bySev = sev => issues.filter(i => i.severity === sev);
@@ -97,7 +98,7 @@ function summary(p, dir) {
     <div class="ptext">
       <h3>${esc(i.title)}</h3>
       <div class="meta">${[i.where, CATEGORIES[i.category] || i.category, D.isLocal(i.ticket) ? '' : i.ticket].filter(Boolean).map(esc).join(' · ')}</div>
-      <dl>${i.expected ? `<dt>Expected</dt><dd>${esc(i.expected)}</dd>` : ''}${i.actual ? `<dt>What happened</dt><dd>${esc(i.actual)}</dd>` : ''}</dl>
+      <dl>${i.expected ? `<dt>Expected</dt><dd>${esc(i.expected)}</dd>` : ''}${i.actual ? `<dt>What happened</dt><dd>${esc(i.actual)}</dd>` : ''}${i.data.length ? `<dt>Test data</dt><dd>${esc(i.data.map(([k, v]) => `${k}: ${v}`).join(' · '))}</dd>` : ''}</dl>
     </div>
     ${shot ? `<img src="${shot}" alt="Screenshot: ${esc(i.title)}">` : ''}
   </article>`;

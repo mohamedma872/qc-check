@@ -672,6 +672,52 @@ test('the UAT build is checked on every connected device against qc.uat.json', (
   assert.deepStrictEqual(r.rows.map(x => x.used), [true, false], 'the configured device is the one used');
 });
 
+test('a journey result shows its test data, screens and problems, linked both ways', () => {
+  const F = require('../runtime/uat-funnels.js');
+  assert.deepStrictEqual(F.testData({ Account: 'a@example.com', Password: 'x', 'Card CVV': '100', OTP: '1234', nested: { a: 1 }, Address: ' RHOB3444 ' }),
+    { Account: 'a@example.com', Address: 'RHOB3444' }, 'secrets and objects are dropped');
+  assert.deepStrictEqual(F.screenPath(['Home', ' Cart ', '']), ['Home', 'Cart']);
+  assert.deepStrictEqual(F.screenPath('Home > Cart'), []);
+  const { batch } = makeHost();
+  const sha = require('crypto').createHash('sha256').update(fs.readFileSync(path.join(batch, 'events', '001-checkout.log'))).digest('hex');
+  const p = uat.emptyProgress('UAT-LOCAL_FLOW', 'dev');
+  p.order = ['LOCAL_FLOW'];
+  const row = {
+    id: 'cart', platform: 'android', locale: 'en', key: 'cart:android:en',
+    details: {
+      business: { status: 'fail', note: 'Tamara amount wrong', evidence: ['screenshots/001-cart.png'] },
+      ui: { status: 'pass', evidence: ['screenshots/002-pay.png'] },
+      analytics: { status: 'pass', evidence: ['events/001-checkout.log'], hash: sha },
+    },
+    testData: { Account: 'qa@example.com', Address: 'RHOB3444' },
+    path: ['Home', 'Product', 'Cart'],
+    values: { cart: { sku: 'SKU1', total: 15900 } },
+  };
+  p.tickets.LOCAL_FLOW = { ...uat.newTicket('LOCAL_FLOW'), flowDefs: [{ id: 'cart', name: 'Product to cart' }], flowPlan: [row, { id: 'cart', platform: 'ios', locale: 'en', key: 'cart:ios:en' }],
+    issues: [{ id: 'I7', category: 'functional', severity: 'major', title: 'cart:android:en: Tamara instalments too high', evidence: ['screenshots/001-cart.png'] }] };
+  const html = dashboard.render(p, { dir: batch });
+  const journeys = html.slice(html.indexOf('id="journeys"'), html.indexOf('id="issues"'));
+  assert.match(journeys, /Test data[\s\S]*<dt>Account<\/dt><dd>qa@example\.com<\/dd>[\s\S]*<dt>Product code<\/dt><dd>SKU1<\/dd>[\s\S]*<dt>Cart total<\/dt><dd>159\.00<\/dd>/);
+  assert.match(journeys, /Screens<\/span> Home <span class="arrow">→<\/span> Product/);
+  assert.match(journeys, /<a href="#issue-LOCAL_FLOW-I7"><span class="sev major">Must fix<\/span> Tamara instalments too high<\/a>/);
+  const problems = html.slice(html.indexOf('id="issues"'));
+  assert.match(problems, /<details class="prow major" id="issue-LOCAL_FLOW-I7">/);
+  assert.match(problems, /Found in <a href="#row-LOCAL_FLOW-cart-android-en">Product to cart · Android · English<\/a>/);
+  assert.match(problems, /<dt>Test data<\/dt><dd><dl class="tdata">[\s\S]*RHOB3444/);
+  assert.match(html, /<script>[\s\S]*openTo\(location\.hash\)/, 'links open the closed sections');
+  assert.match(html, /<b>1<\/b>Results with a problem/, 'the top counters count results');
+  assert.match(html, /<a class="counter bugs" href="#issues"><b>1<\/b>Bugs written up<\/a>/, 'and the bugs separately');
+  assert.match(html, /of 2 journey results done/);
+  const sum = require('../runtime/uat-export.js').summary(p, batch);
+  assert.match(sum, /<dt>Test data<\/dt><dd>Account: qa@example\.com · Address: RHOB3444 · Product code: SKU1 · Cart total: 159\.00<\/dd>/);
+  // A failed result with nothing written up yet says so, in the row and in Problems.
+  p.tickets.LOCAL_FLOW.issues = [];
+  const bare = dashboard.render(p, { dir: batch });
+  assert.match(bare, /The problem here is not written up yet/);
+  assert.match(bare, /1 journey results show a problem that is not written up here yet/);
+  assert.doesNotMatch(bare, /No problems found so far/);
+});
+
 test('Tested on: the devices used, with OS version and build, and OS-named result labels', () => {
   const { batch } = makeHost();
   const rows = [

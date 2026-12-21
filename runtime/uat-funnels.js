@@ -109,6 +109,24 @@ function business(f, values) {
   return { problems, missing };
 }
 
+// What a person needs to repeat a row: the test data used (account, product,
+// address, payment...) as short label/value text, and the screens visited.
+// Anything that looks like a secret is dropped, never shown.
+const SECRET_KEY = /pass(word)?|secret|token|cvv|cvc|pin\b|otp/i;
+function testData(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(raw).slice(0, 12)) {
+    if (SECRET_KEY.test(k) || v == null || typeof v === 'object') continue;
+    const text = String(v).trim().slice(0, 160);
+    if (text) out[String(k).slice(0, 40)] = text;
+  }
+  return out;
+}
+function screenPath(raw) {
+  return Array.isArray(raw) ? raw.map(s => String(s).trim().slice(0, 80)).filter(Boolean).slice(0, 12) : [];
+}
+
 // When the observation was captured: its capturedAt, else the file time the
 // caller passes. An older observation never replaces a newer one.
 // `batch` is every ticket of the batch: evidence proving a row of another
@@ -169,6 +187,8 @@ function record(dir, t, row, f, data, evidence, tokens = {}, capturedAt = '', ba
   t.checks = t.checks.filter(c => !Object.values(details).some(d => d.id === c.id)).concat(Object.values(details));
   row.details = details;
   row.values = data.values || {};
+  row.testData = testData(data.testData);
+  row.path = screenPath(data.path || (data.business || {}).path);
   row.capturedAt = at || new Date().toISOString();
   t.status = 'running';
   t.verdict = null;
@@ -210,4 +230,4 @@ function compare(rows, defs) {
   }
   return issues;
 }
-module.exports = { PLATFORMS, catalog, select, previous, plan, applies, platformsFor, business, record, rows, compare };
+module.exports = { PLATFORMS, catalog, select, previous, plan, applies, platformsFor, business, record, rows, compare, testData, screenPath };
