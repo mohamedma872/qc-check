@@ -231,7 +231,7 @@ test('a problem title loses its row key, digits in the language included, and it
   const issues = html.slice(start, html.indexOf('</section>', start));
   assert.match(issues, /<strong>Pay button does nothing<\/strong>/);
   assert.doesNotMatch(issues, /checkout:ios:es-419/);
-  assert.match(issues, /checkout · iPhone · /);
+  assert.match(issues, /checkout · iOS · /);
   assert.match(issues, /2 screenshots, 1 recording, 1 file/);
 });
 
@@ -322,7 +322,7 @@ test('export: one HTML summary for product, a zip with everything for QA, and bo
   assert.match(html, /<img src="data:image\/png;base64,/, 'the screenshot is inside the file');
   // Minor problems: one table, grouped by journey, place in its own column.
   const minor = html.slice(html.indexOf('<table class="minor">'), html.indexOf('</table>', html.indexOf('<table class="minor">')));
-  assert.match(minor, /<tr class="grp"><th colspan="2">cart <span class="count">2<\/span><\/th><\/tr>\s*<tr><td>Label wraps<\/td><td class="place">Android · English<\/td><\/tr>\s*<tr><td>Price cut off<\/td><td class="place">iPhone · Arabic<\/td><\/tr>/);
+  assert.match(minor, /<tr class="grp"><th colspan="2">cart <span class="count">2<\/span><\/th><\/tr>\s*<tr><td>Label wraps<\/td><td class="place">Android · English<\/td><\/tr>\s*<tr><td>Price cut off<\/td><td class="place">iOS · Arabic<\/td><\/tr>/);
   assert.match(minor, /Other <span class="count">1<\/span>[\s\S]*<tr><td>Badge cut off<\/td><td class="place"><\/td><\/tr>/);
   assert.ok(minor.indexOf('>cart <') < minor.indexOf('>Other <'), 'named journeys before Other');
   assert.doesNotMatch(html, /events\/|tok\.log|Bearer|https?:\/\//, 'no logs, paths or network loads');
@@ -666,6 +666,46 @@ test('the UAT build is checked on every connected device against qc.uat.json', (
   r = builds.checkBuilds({ cfg: { app: { defaultFlavor: 'uat', flavors: {} } }, uat: { builds: { android: '2.14.0' } }, list, exec });
   assert.match(r.rows[0].why, /set the Android package id/);
   assert.ok(!builds.checkBuilds({ cfg, uat: {}, list: { devices: [], notes: [] }, exec }).ok, 'no device is never ready');
+  assert.strictEqual(r.rows[0].used, undefined, 'no device named in the config: not marked');
+  const two = { devices: [...list.devices, { platform: 'android', id: 'emulator-5592', name: 'sdk gphone64', kind: 'emulator', state: 'device' }], notes: [] };
+  r = builds.checkBuilds({ cfg: { ...cfg, devices: { android: { udid: 'R58N123ABC' } } }, uat: {}, list: two, exec });
+  assert.deepStrictEqual(r.rows.map(x => x.used), [true, false], 'the configured device is the one used');
+});
+
+test('Tested on: the devices used, with OS version and build, and OS-named result labels', () => {
+  const { batch } = makeHost();
+  const rows = [
+    { platform: 'android', device: 'sdk gphone64 arm64', id: 'emulator-5556', kind: 'emulator', os: 'Android 16', installed: '8.0.0 (40)', used: true },
+    { platform: 'android', device: 'sdk gphone64 arm64', id: 'emulator-5592', kind: 'emulator', os: 'Android 12', installed: '8.0.0 (40)', used: false },
+    { platform: 'ios', device: 'iPhone 17', id: 'SIM-1', kind: 'simulator', os: 'iOS 27.0', installed: '8.0.0 (40)' },
+  ];
+  fs.writeFileSync(path.join(batch, 'builds.json'), JSON.stringify({ rows }));
+  assert.deepStrictEqual(dashboard.testedOn(batch).map(r => r.id), ['emulator-5556', 'SIM-1'], 'the spare emulator is left out');
+  const p = uat.emptyProgress('UAT-LOCAL_FLOW', 'dev');
+  p.order = ['LOCAL_FLOW'];
+  p.tickets.LOCAL_FLOW = { ...uat.newTicket('LOCAL_FLOW'), issues: [
+    { id: 'I1', category: 'ui', severity: 'minor', title: 'cart:android:en: label wraps', evidence: ['screenshots/001-cart.png'] },
+    { id: 'I2', category: 'ui', severity: 'minor', title: 'cart:ios:ar: price cut off', evidence: ['screenshots/001-cart.png'] },
+  ] };
+  const html = dashboard.render(p, { dir: batch });
+  assert.match(html, /Tested on: Android 16 · emulator sdk gphone64 arm64 · build 8\.0\.0 \(40\) — iOS 27\.0 · simulator iPhone 17 · build 8\.0\.0 \(40\)/);
+  assert.doesNotMatch(html, /Android 12/);
+  assert.match(html, /Android 16 · English/);
+  assert.match(html, /iOS 27\.0 · Arabic/);
+  const sum = require('../runtime/uat-export.js').summary(p, batch);
+  assert.match(sum, /Tested on: Android 16 · emulator/);
+  assert.match(sum, /<td class="place">iOS 27\.0 · Arabic<\/td>/);
+  // Two Android OS versions in one run: the label falls back to the platform.
+  rows[1].used = true;
+  fs.writeFileSync(path.join(batch, 'builds.json'), JSON.stringify({ rows }));
+  const mixed = dashboard.render(p, { dir: batch });
+  assert.match(mixed, /Tested on: Android 16 [^<]*— Android 12 /);
+  assert.match(mixed, /Android · English/);
+  // No builds.json: no line, plain platform names.
+  fs.unlinkSync(path.join(batch, 'builds.json'));
+  const none = dashboard.render(p, { dir: batch });
+  assert.doesNotMatch(none, /Tested on/);
+  assert.match(none, /iOS · Arabic/);
 });
 
 test('a build file is installed on the right devices, with plain reasons when it fails', () => {

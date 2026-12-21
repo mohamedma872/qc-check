@@ -245,13 +245,17 @@ function checkBuilds({ cfg, uat, list, exec = defaultExec }) {
   const ids = appIds(cfg);
   const builds = (uat && uat.builds) || {};
   const rows = [];
+  const chosen = (cfg && cfg.devices) || {};
   for (const d of list.devices.filter(x => x.state === 'device')) {
     const expected = expectedFrom(builds[d.platform]);
     const got = installedVersion(exec, d, ids);
     const verdict = got.missingId
       ? { ok: false, why: `set the ${d.platform === 'android' ? 'Android package' : 'iOS bundle'} id in qc.config.json (app.flavors.${ids.flavor || '<flavor>'})` }
       : compareVersion(got, expected);
-    rows.push({ platform: d.platform, device: d.name, id: d.id, kind: d.kind, os: d.os, installed: got.installed ? `${got.version}${got.build ? ` (${got.build})` : ''}` : '', expected: expected.text, ok: verdict.ok, why: verdict.why });
+    // `used`: this is the device qc.config.json drives for its platform. Left
+    // out when the config names none, so every connected device counts.
+    const pinned = chosen[d.platform] && chosen[d.platform].udid;
+    rows.push({ platform: d.platform, device: d.name, id: d.id, kind: d.kind, os: d.os, ...(pinned ? { used: pinned === d.id } : {}), installed: got.installed ? `${got.version}${got.build ? ` (${got.build})` : ''}` : '', expected: expected.text, ok: verdict.ok, why: verdict.why });
   }
   return { checkedAt: new Date().toISOString(), ok: rows.length > 0 && rows.every(r => r.ok), rows };
 }

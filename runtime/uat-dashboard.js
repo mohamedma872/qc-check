@@ -7,7 +7,7 @@
 //
 // It is written for anyone on the team, not only QA, so it speaks in plain
 // words: "Passed", "Problem", "Couldn't check", "How it works", "How it looks",
-// "Tracking", "iPhone · Arabic". Ids, file names and internal states live in
+// "Tracking", "iOS · Arabic". Ids, file names and internal states live in
 // one collapsed "Technical details" section at the bottom.
 //
 // Top to bottom:
@@ -48,7 +48,7 @@ const MAX_UNLINKED = 300;
 
 // ------------------------------------------------------------------ words
 
-const PLATFORM = { device: 'Phone', android: 'Android', ios: 'iPhone', huawei: 'Huawei', web: 'Website', 'mobile-web': 'Mobile website' };
+const PLATFORM = { device: 'Phone', android: 'Android', ios: 'iOS', huawei: 'Huawei', web: 'Website', 'mobile-web': 'Mobile website' };
 const AXIS = { business: 'How it works', ui: 'How it looks', analytics: 'Tracking' };
 const STATUS = { pass: 'OK', fail: 'Problem', blocked: "Couldn't check", none: 'Not yet', skipped: 'Skipped' };
 const SEVERITY = { critical: 'Blocks release', major: 'Must fix', minor: 'Minor' };
@@ -70,7 +70,41 @@ function language(code) {
   return code;
 }
 const platform = p => PLATFORM[p] || p;
-const place = (p, l) => `${platform(p)} · ${language(l)}`;
+
+// The devices the run was tested on, from builds.json (uat.js builds). When
+// qc.config.json names the device for a platform only that one is listed, so a
+// spare emulator that happens to be connected is left out.
+const KIND_WORD = { emulator: 'emulator', simulator: 'simulator', device: 'real device' };
+function testedOn(dir) {
+  if (!dir) return [];
+  let rows;
+  try {
+    rows = (JSON.parse(fs.readFileSync(path.join(dir, 'builds.json'), 'utf8')).rows || []).filter(r => r.installed);
+  } catch (_) {
+    return [];
+  }
+  const out = [];
+  for (const plat of [...new Set(rows.map(r => r.platform))]) {
+    const all = rows.filter(r => r.platform === plat);
+    out.push(...(all.some(r => r.used === true) ? all.filter(r => r.used === true) : all));
+  }
+  return out;
+}
+const deviceLine = r => [r.os || platform(r.platform), [KIND_WORD[r.kind] || r.kind, r.device].filter(Boolean).join(' '), `build ${r.installed}`].join(' · ');
+
+// Result labels name the OS version ("Android 16") when the run used a
+// single OS version on that platform; otherwise just the platform.
+let osNames = {};
+function useDevices(dir) {
+  const list = testedOn(dir);
+  osNames = {};
+  for (const plat of [...new Set(list.map(r => r.platform))]) {
+    const os = [...new Set(list.filter(r => r.platform === plat).map(r => r.os).filter(Boolean))];
+    if (os.length === 1) osNames[plat] = os[0];
+  }
+  return list;
+}
+const place = (p, l) => `${osNames[p] || platform(p)} · ${language(l)}`;
 
 function when(iso) {
   const d = new Date(iso);
@@ -508,6 +542,7 @@ function render(p, { dir = null, live = false, record = false } = {}) {
   const overall = p.status === 'done' ? overallOf(p) : 'IN PROGRESS';
   const open = p.needs.map((n, i) => ({ ...n, n: i + 1 })).filter(n => !n.resolved);
   const box = lightboxes();
+  const devices = useDevices(dir);
   const names = journeyNames(p);
   const rows = journeyData(p, dir);
   const status = statusOf(p, overall, c, rows, open.length);
@@ -689,7 +724,8 @@ ${refresh}
 <body><main>
   <header class="top">
     <div><h1>${esc(app ? `${app} acceptance test` : 'Acceptance test')}</h1>
-      <div class="meta">${esc(subject)} · test server: ${esc(p.env || '?')}</div></div>
+      <div class="meta">${esc(subject)} · test server: ${esc(p.env || '?')}</div>
+      ${devices.length ? `<div class="meta tested">Tested on: ${devices.map(d => esc(deviceLine(d))).join(' — ')}</div>` : ''}</div>
     <div class="meta">Updated ${esc(when(p.updatedAt))}${p.status === 'done' ? ' · finished' : ' · this page refreshes by itself'}</div>
   </header>
   ${live ? `<div class="share"><span class="meta">Share</span><a class="btn" href="/export/summary" download>Summary for product</a><a class="btn" href="/export/qa" download>Everything for QA (zip)</a></div>` : ''}
@@ -702,4 +738,4 @@ ${refresh}
 `;
 }
 
-module.exports = { render, esc, href, collectShots, humanize, language, place, platform, when, journeyData, journeyNames, issueParts, statusOf, counters, STATUS, SEVERITY, AXIS, IMAGE, VIDEO, isLocal };
+module.exports = { render, esc, href, collectShots, humanize, language, place, platform, testedOn, useDevices, deviceLine, when, journeyData, journeyNames, issueParts, statusOf, counters, STATUS, SEVERITY, AXIS, IMAGE, VIDEO, isLocal };

@@ -49,7 +49,11 @@ node qc/uat.js builds
 
 It reads the installed version on each connected phone, emulator or simulator,
 compares it with `builds` in `qc.uat.json` and saves `builds.json` in the batch
-folder as evidence. If it says NOT READY, do not start: add a `need` that names
+folder as evidence. The dashboard and both exports read it for their "Tested on"
+line (OS version, emulator, simulator or real device, build) and name results by
+OS version, such as "Android 16 · English". When `qc.config.json` names a device
+for a platform (`uat.js devices --save`), only that device is listed, so run
+`builds` again after you change devices. If it says NOT READY, do not start: add a `need` that names
 the device and the build it runs, and stop. Never install a build yourself
 unless the person gave you the file; then use
 `node qc/uat.js install --android <file.apk>` or `--ios <file.ipa>`. Real
