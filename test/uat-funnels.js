@@ -90,6 +90,63 @@ try {
   assert.deepEqual(F.business(checkout,values), {missing:[],problems:[]});
   assert.equal(F.business(checkout,{...values,cart:{...values.cart,sku:'Y',total:190}}).problems.length,2);
   assert.equal(F.business(checkout,{}).missing.length,2);
+  // Journey fields: priority, per-journey languages, screen walks, no analytics, data needs.
+  {
+    const j = {
+      full: {id:'cart', priority:'P1', steps:[{event:'view_cart'}]},
+      enOnly: {id:'profile', priority:'P2', locales:['en'], walk:{ar:['android']}, steps:[{event:'update_personal_details'}]},
+      quiet: {id:'first-launch', priority:'P3', events:false, blockedUnless:'backend flag flip'},
+    };
+    write('qc.funnels.json', {funnels:Object.values(j)});
+    const cat = F.catalog(dir);
+    assert.deepEqual(cat.map(f => f.critical), [true, false, false]);
+    for (const [bad, re] of [[{priority:'P4'}, /priority must be/], [{locales:[]}, /locales must be/],
+      [{walk:{ar:['andriod']}}, /walk maps a language/], [{locales:['ar'], walk:{ar:['ios']}}, /either run in full/],
+      [{blockedUnless:' '}, /blockedUnless must say/]]) {
+      write('qc.funnels.json', {funnels:[{...j.full, ...bad}]});
+      assert.throws(() => F.catalog(dir), re);
+    }
+    write('qc.funnels.json', {funnels:defs});
+    const rowsOf = F.plan({key:'K',title:'',criteria:[]}, {defs:cat, scope:'all', platforms:['android','ios']}, ['en','ar']);
+    assert.deepEqual(rowsOf.map(r => r.key + (r.mode ? '/' + r.mode : '') + '/' + r.priority), [
+      'cart:android:en/P1','cart:android:ar/P1','cart:ios:en/P1','cart:ios:ar/P1',
+      'profile:android:en/P2','profile:ios:en/P2','profile:android:ar/walk/P2',
+      'first-launch:android:en/P3','first-launch:android:ar/P3','first-launch:ios:en/P3','first-launch:ios:ar/P3']);
+    assert.equal(rowsOf.find(r => r.id === 'first-launch').needs, 'backend flag flip');
+    // Old funnels without the new fields plan exactly as before.
+    assert.deepEqual(F.plan({key:'K',title:'',criteria:[]}, {defs:[checkout], scope:'all', platforms:['android']}, ['en','ar']),
+      [{id:'checkout',platform:'android',locale:'en',key:'checkout:android:en'},{id:'checkout',platform:'android',locale:'ar',key:'checkout:android:ar'}]);
+    // A screen walk is judged on the UI only; a journey without analytics on business and UI.
+    const jt = U.newTicket('LOCAL_FLOW');
+    jt.flowPlan = rowsOf.map(r => ({...r}));
+    write('walk.png', 1); write('launch.png', 1); write('launch-ui.png', 1);
+    const walkRow = jt.flowPlan.find(r => r.mode === 'walk');
+    F.record(dir, jt, walkRow, cat[1], {ui:{status:'pass', evidence:['walk.png']}}, f => f);
+    assert.deepEqual(['business','analytics','ui'].map(a => walkRow.details[a].status), ['n/a','n/a','pass']);
+    const launch = jt.flowPlan.find(r => r.key === 'first-launch:ios:en');
+    F.record(dir, jt, launch, cat[2], {business:{status:'fail', evidence:['launch.png']}, ui:{status:'pass', evidence:['launch-ui.png']}}, f => f);
+    assert.equal(launch.details.analytics.status, 'n/a');
+    assert.ok(!jt.checks.some(c => c.status === 'n/a'), 'a not-judged axis is not a check');
+    const m = F.rows(jt, list => list.every(f => fs.existsSync(path.join(dir, f))));
+    assert.equal(m.find(r => r.mode === 'walk').verdict, 'ACCEPT');
+    const failedP3 = m.find(r => r.key === 'first-launch:ios:en');
+    assert.deepEqual([failedP3.verdict, failedP3.advisory], ['REJECT', true]);
+    // A P3 failure is reported but does not reject; rows still to run wait on their data.
+    const v = U.computeVerdict(jt, {dir});
+    assert.ok(!v.reasons.some(x => /first-launch:ios:en failed/.test(x) && !/P3/.test(x)), v.reasons.join('\n'));
+    assert.ok(v.reasons.some(x => /first-launch:ios:en \(P3, does not block\) failed/.test(x)));
+    assert.ok(!v.reasons.some(x => /flow:first-launch:ios:en:business failed/.test(x)));
+    assert.ok(v.reasons.some(x => /first-launch:android:en \(P3, does not block\) not checked: needs backend flag flip/.test(x)));
+    assert.ok(v.reasons.some(x => /cart:android:en incomplete/.test(x)));
+    // The dashboard names the priority, the screen walk, what a row waits for, and "not judged here".
+    const page = require('../runtime/uat-dashboard').render({ ...U.emptyProgress('b','uat'), order:['LOCAL_FLOW'],
+      tickets:{LOCAL_FLOW:{...jt, flowDefs:cat}} }, {dir});
+    assert.match(page, /<span class="tag"[^>]*>P1<\/span>/);
+    assert.match(page, /screen walk/);
+    assert.match(page, /Waiting for: backend flag flip/);
+    assert.match(page, /mark na">Not judged here/);
+    assert.match(page, /results are reported but do not block the verdict/);
+  }
   const p = U.emptyProgress('batch','uat');
   p.flow = {defs, scope:'checkout', platforms:['android','ios']};
   p.languages = {locales:['en'],rtl:[]};

@@ -252,6 +252,15 @@ function evidenceExists(dir, list) {
 function skippedKeys(t) {
   return new Set((t.flowPlan || []).filter(r => r.skipped).map(r => r.key));
 }
+// Rows of P3 journeys: their results are reported, never held against the
+// verdict. Problems written up on them still count by their severity.
+function advisoryKeys(t) {
+  return new Set((t.flowPlan || []).filter(r => r.priority === 'P3' && !r.skipped).map(r => r.key));
+}
+function checkAdvisory(t, c, keys = advisoryKeys(t)) {
+  const m = /^flow:(.+):(business|analytics|ui)$/.exec(c.id || '');
+  return !!m && keys.has(m[1]);
+}
 function checkSkipped(t, c, keys = skippedKeys(t)) {
   const m = /^flow:(.+):(business|analytics|ui)$/.exec(c.id || '');
   return !!m && keys.has(m[1]);
@@ -270,13 +279,20 @@ function computeVerdict(t, { dir, needs = [], languages = null } = {}) {
   const human = [];
   if (t.flowRequired && !t.flowPlan?.length) human.push('Missing mandatory funnel plan');
   const skipped = skippedKeys(t);
+  const advisory = advisoryKeys(t);
+  const notes = [];
   for (const r of matrix(t, dir)) {
+    if (r.advisory) {
+      if (r.verdict === 'REJECT') notes.push(`${r.key} (P3, does not block) failed ${r.differences.join(', ')}`.trim());
+      else if (r.verdict === 'NEEDS HUMAN') notes.push(`${r.key} (P3, does not block) not checked${r.needs ? `: needs ${r.needs}` : ''}`);
+      continue;
+    }
     if (r.verdict === 'REJECT') reject.push(r.key + ' failed ' + r.differences.join(', '));
-    if (r.verdict === 'NEEDS HUMAN') human.push(r.key + ' incomplete ' + r.differences.join(', '));
+    if (r.verdict === 'NEEDS HUMAN') human.push(r.key + ' incomplete ' + (r.needs && !r.details ? `(needs ${r.needs}) ` : '') + r.differences.join(', '));
   }
   const usable = c => (c.status === 'blocked' ? true : evidenceExists(dir, c.evidence));
   for (const c of t.checks) {
-    if (checkSkipped(t, c, skipped)) continue;
+    if (checkSkipped(t, c, skipped) || checkAdvisory(t, c, advisory)) continue;
     if (!usable(c)) human.push(`${c.id}: its evidence is missing on disk`);
     else if (c.status === 'fail') reject.push(`${c.id} failed: ${c.title}`);
     else if (c.status === 'blocked') human.push(`${c.id} blocked: ${c.note || c.title}`);
@@ -301,9 +317,9 @@ function computeVerdict(t, { dir, needs = [], languages = null } = {}) {
   }
   if (t.qaStatus && !QA_DONE.test(String(t.qaStatus).trim())) human.push(`the QA sub-task is "${t.qaStatus}", not done`);
   for (const n of needs) if (n.ticket === t.key && !n.resolved) human.push(`waiting on a person: ${n.note}`);
-  if (reject.length) return { verdict: VERDICTS.REJECT, reasons: [...reject, ...human] };
-  if (human.length) return { verdict: VERDICTS.NEEDS_HUMAN, reasons: human };
-  return { verdict: VERDICTS.ACCEPT, reasons: [`${t.criteria.length} criteria and ${t.checks.length} checks passed with evidence`] };
+  if (reject.length) return { verdict: VERDICTS.REJECT, reasons: [...reject, ...human, ...notes] };
+  if (human.length) return { verdict: VERDICTS.NEEDS_HUMAN, reasons: [...human, ...notes] };
+  return { verdict: VERDICTS.ACCEPT, reasons: [`${t.criteria.length} criteria and ${t.checks.length} checks passed with evidence`, ...notes] };
 }
 
 function overallOf(p) {
@@ -1170,6 +1186,16 @@ function command(cmd, args, dir, deps) {
         const off = t.issues.filter(i => !i.waived && issueSkipped(t, i)).length;
         const open = t.issues.filter(i => !i.waived && !issueSkipped(t, i));
         out(`  ${k.padEnd(12)} ${(t.verdict || t.status).padEnd(12)} ${tally}, ${open.length} issue(s)${aside ? ` (+${aside} set aside)` : ''}${off ? ` (+${off} on skipped journeys)` : ''}${missing.length ? `, no check yet in ${missing.join(', ')}` : ''}`);
+        const plan = (t.flowPlan || []).filter(r => !r.skipped);
+        if (plan.some(r => r.priority || r.mode || r.needs)) {
+          const by = flows.PRIORITIES.map(x => [x, plan.filter(r => r.priority === x).length]).filter(([, n]) => n).map(([x, n]) => `${n} ${x}`);
+          const walks = plan.filter(r => r.mode === 'walk').length;
+          const waiting = plan.filter(r => r.needs && !r.details);
+          out(`               rows: ${plan.length}${by.length ? ` (${by.join(', ')})` : ''}${walks ? `, ${walks} screen walk(s)` : ''}${waiting.length ? `, ${waiting.length} waiting on data` : ''}`);
+          for (const need of [...new Set(waiting.map(r => r.needs))]) {
+            out(`               needs: ${need} (${[...new Set(waiting.filter(r => r.needs === need).map(r => r.id))].join(', ')})`);
+          }
+        }
       }
       return 0;
     }

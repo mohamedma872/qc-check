@@ -10,6 +10,9 @@
 //   Firebase    "Logging event (FE): add_to_cart(_add), Bundle[{currency=USD, value=10}]"
 //               after `adb shell setprop log.tag.FA VERBOSE`
 //   Adjust      "Event token: abc123" style lines, named through a token map
+//   Viewer      an in-app analytics viewer's export (JSON records with time,
+//               platform, kind, name, token and values), turned into QC_EVENT
+//               lines by `funnel.js import`: every SDK it recorded is kept
 //
 // Funnels live in a JSON file (uat.funnelsFile in qc.uat.json, default
 // qc.funnels.json):
@@ -24,6 +27,12 @@
 //       "forbid": [ { "event": "purchase_service", "params": { "service_flag": false } } ],
 //       "noDuplicates": ["screen_view"]
 //   } ] }
+//
+// A step may name its SDK ("source": "ga4" | "webengage" | "adjust", or a
+// funnel-wide "source") and its kind ("kind": "user" for identity and user
+// attribute calls; the default is "event"). Steps are in order per SDK: the
+// order between two SDKs (or between events and user calls) is not checked.
+// A journey with no analytics at all sets "events": false and no steps.
 //
 // Expected parameter values: a literal (compared as text), "*" (present and
 // not empty), {"absent": true}, {"oneOf": [..]} or {"pattern": "regex"}.
@@ -40,6 +49,10 @@ Usage
   funnel.js verify --funnel <id> --log <file>          check one funnel against a log
         [--defs <file>] [--tokens <file>] [--ticket <KEY>] [--save]
   funnel.js list [--defs <file>]                       the funnels defined
+  funnel.js import <file|-> [--name <label>] [--out <file>]
+                                                       turn an in-app analytics viewer export
+                                                       (GA4, WebEngage, Adjust records) into a
+                                                       QC_EVENT log in <run>/events/
   funnel.js prepare [--serial <s>] [--package <pkg>]   turn on Firebase and Adjust verbose logs (Android)
   funnel.js mark [--name <n>] [--serial <s>]           bookmark the device log before a journey (Android)
   funnel.js collect [--since <n>] [--name <label>] [--serial <s>]
@@ -280,7 +293,8 @@ function parseEvents(text, { tokens = {}, apps = [] } = {}) {
       try {
         const obj = JSON.parse(m[1]);
         if (obj && obj.name) {
-          events.push({ ...base, name: String(obj.name), params: obj.params || {}, source: String(obj.sdk || obj.source || 'qc') });
+          events.push({ ...base, name: String(obj.name), params: obj.params || {}, source: String(obj.sdk || obj.source || 'qc'),
+            kind: String(obj.kind || 'event') });
         }
       } catch (_) { /* a broken line is not an event */ }
       return;
@@ -339,7 +353,59 @@ function paramProblems(spec, event) {
 }
 
 function sameSource(spec, event) {
-  return !spec.source || String(spec.source).toLowerCase() === String(event.source).toLowerCase();
+  const kind = String(spec.kind || 'event').toLowerCase();
+  return (!spec.source || String(spec.source).toLowerCase() === String(event.source).toLowerCase()) &&
+    kind === String(event.kind || 'event').toLowerCase();
+}
+
+// An in-app analytics viewer's export, as events. The export is a JSON array
+// or JSON objects one after another (newest first or not): each record has
+// time, platform (GA4, WebEngage, Adjust), kind (event, screen, user), name,
+// an optional token (the Adjust event token) and values.
+const SDK_NAMES = { ga4: 'ga4', firebase: 'ga4', 'google analytics': 'ga4', webengage: 'webengage', adjust: 'adjust' };
+function viewerRecords(text) {
+  const src = String(text);
+  const out = [];
+  let i = 0;
+  while (i < src.length) {
+    const start = src.slice(i).search(/[[{]/);
+    if (start < 0) break;
+    i += start;
+    let depth = 0;
+    let inString = false;
+    let end = -1;
+    for (let j = i; j < src.length; j++) {
+      const ch = src[j];
+      if (inString) {
+        if (ch === '\\') j += 1;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') inString = true;
+      else if (ch === '{' || ch === '[') depth += 1;
+      else if (ch === '}' || ch === ']') { depth -= 1; if (depth === 0) { end = j; break; } }
+    }
+    if (end < 0) break;
+    try {
+      const value = JSON.parse(src.slice(i, end + 1));
+      for (const r of Array.isArray(value) ? value : [value]) if (r && typeof r === 'object' && r.name) out.push(r);
+    } catch (_) { /* not a record */ }
+    i = end + 1;
+  }
+  return out;
+}
+
+function importViewer(text) {
+  const records = viewerRecords(text)
+    .map((r, n) => ({ r, n, t: Date.parse(r.time) }))
+    .sort((a, b) => (Number.isNaN(a.t) || Number.isNaN(b.t) ? a.n - b.n : a.t - b.t || a.n - b.n));
+  return records.map(({ r, t }) => {
+    const platform = String(r.platform || r.sdk || '').trim().toLowerCase();
+    const values = r.values && typeof r.values === 'object' && !Array.isArray(r.values) ? r.values : { value: r.values };
+    const params = r.token ? { ...values, event_token: String(r.token) } : values;
+    const line = `QC_EVENT ${JSON.stringify({ name: String(r.name), params, sdk: SDK_NAMES[platform] || platform || 'qc', kind: String(r.kind || 'event') })}`;
+    return Number.isNaN(t) ? line : `${(t / 1000).toFixed(3)} ${line}`;
+  });
 }
 
 function samePayload(a, b) {
@@ -355,8 +421,14 @@ function verify(funnel, events, { duplicateWindowSeconds = 2 } = {}) {
   const steps = [];
   const violations = [];
   const unreadable = [];
-  let cursor = 0;
-  for (const spec of funnel.steps) {
+  // One position per SDK and kind: each SDK's events are in order, and so are
+  // its user calls; SDKs among themselves are not (each queues its own calls).
+  const cursors = {};
+  const withSource = rule => (rule.source || !funnel.source ? rule : { ...rule, source: funnel.source });
+  for (const raw of funnel.steps) {
+    const spec = withSource(raw);
+    const lane = `${String(spec.source || '').toLowerCase()}|${String(spec.kind || 'event').toLowerCase()}`;
+    let cursor = cursors[lane] || 0;
     let found = null;
     let nearMiss = null;
     for (let i = cursor; i < events.length; i++) {
@@ -367,7 +439,7 @@ function verify(funnel, events, { duplicateWindowSeconds = 2 } = {}) {
       if (!nearMiss) nearMiss = { event: e, problems };
     }
     if (found) {
-      const entry = { event: spec.event, status: 'pass', line: found.event.line, params: found.event.params };
+      const entry = { event: spec.event, ...(spec.source ? { source: spec.source } : {}), status: 'pass', line: found.event.line, params: found.event.params };
       if (spec.once) {
         const count = events.filter(e => e.name === spec.event && sameSource(spec, e)).length;
         if (count !== 1) {
@@ -392,10 +464,12 @@ function verify(funnel, events, { duplicateWindowSeconds = 2 } = {}) {
       violations.push(`${spec.event} at line ${nearMiss.event.line} has wrong or missing ${nearMiss.problems.join(', ')}`);
     } else {
       steps.push({ event: spec.event, status: 'missing' });
-      violations.push(`${spec.event} was not sent${steps.length > 1 ? ' after the previous step' : ''}`);
+      violations.push(`${spec.event}${spec.source ? ` (${spec.source})` : ''} was not sent${steps.length > 1 ? ' after the previous step' : ''}`);
     }
+    cursors[lane] = cursor;
   }
-  for (const rule of funnel.forbid || []) {
+  for (const raw of funnel.forbid || []) {
+    const rule = withSource(raw);
     for (const e of events) {
       if (e.name !== rule.event || !sameSource(rule, e)) continue;
       if (paramProblems(rule, e).length === 0) {
@@ -435,7 +509,12 @@ function loadDefs(file) {
     if (!f || typeof f.id !== 'string' || !f.id) throw new Error(`${file}: every funnel needs an id`);
     if (ids.has(f.id)) throw new Error(`${file}: funnel id "${f.id}" is used twice`);
     ids.add(f.id);
-    if (!Array.isArray(f.steps) || !f.steps.length) throw new Error(`${file}: funnel "${f.id}" has no steps`);
+    if (f.events === false) {
+      // A journey with no analytics: judged on business and UI only.
+      if (Array.isArray(f.steps) && f.steps.length) throw new Error(`${file}: funnel "${f.id}" sets "events": false but lists steps`);
+      continue;
+    }
+    if (!Array.isArray(f.steps) || !f.steps.length) throw new Error(`${file}: funnel "${f.id}" has no steps (set "events": false for a journey without analytics)`);
     for (const s of f.steps) {
       if (!s || typeof s.event !== 'string' || !s.event) throw new Error(`${file}: a step of "${f.id}" has no event`);
     }
@@ -522,7 +601,27 @@ function main(argv) {
   }
   if (cmd === 'list') {
     const defs = loadDefs(typeof args.defs === 'string' ? path.resolve(args.defs) : defaultDefs(root));
-    for (const f of defs) console.log(`${f.id}  ${f.name || ''}  (${f.steps.map(s => s.event).join(' > ')})`);
+    for (const f of defs) console.log(`${f.id}  ${f.name || ''}  (${f.events === false ? 'no analytics' : f.steps.map(s => (s.source ? `${s.source}:` : '') + s.event).join(' > ')})`);
+    return 0;
+  }
+  if (cmd === 'import') {
+    const from = args._[1];
+    if (!from) { console.error('import needs the viewer export file, or - for standard input'); return 1; }
+    const lines = importViewer(fs.readFileSync(from === '-' ? 0 : from, 'utf8'));
+    let file;
+    if (typeof args.out === 'string') file = path.resolve(args.out);
+    else {
+      const dir = eventsDir();
+      const label = String(args.name || 'viewer').replace(/[^A-Za-z0-9._-]/g, '-');
+      const taken = fs.readdirSync(dir).filter(f => /^\d{3}-.*\.log$/.test(f)).length;
+      file = path.join(dir, `${String(taken + 1).padStart(3, '0')}-${label}.log`);
+    }
+    fs.writeFileSync(file, `${lines.join('\n')}\n`);
+    const events = parseEvents(lines.join('\n'), { tokens, apps });
+    const bySdk = {};
+    for (const e of events) bySdk[e.source] = (bySdk[e.source] || 0) + 1;
+    console.log(`OK: ${events.length} records (${Object.entries(bySdk).map(([k, v]) => `${k} ${v}`).join(', ') || 'none'}), saved ${file}`);
+    if (!events.length) console.warn('WARN: no records found. Copy the viewer list again after the journey.');
     return 0;
   }
   if (cmd === 'verify') {
@@ -608,4 +707,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { parseEvents, parseBundle, uploadBlocks, fillCut, projectApps, verify, loadDefs, valueMatches, main };
+module.exports = { parseEvents, parseBundle, uploadBlocks, fillCut, projectApps, verify, loadDefs, valueMatches, importViewer, viewerRecords, main };
