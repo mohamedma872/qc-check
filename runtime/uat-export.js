@@ -77,14 +77,15 @@ function summary(p, dir) {
   const cell = (r) => {
     if (!r) return '<td class="na">–</td>';
     const parts = ['pass', 'none', 'skipped'].includes(r.state) ? ''
-      : Object.keys(D.AXIS).filter(a => r[a] !== 'pass').map(a => `${D.AXIS[a]}`).join(', ');
-    return `<td><span class="st ${r.state}"><i></i>${D.STATUS[r.state]}</span>${parts ? `<div class="why">${esc(parts)}</div>` : ''}</td>`;
+      : Object.keys(D.AXIS).filter(a => r[a] !== 'pass' && r[a] !== 'n/a').map(a => `${D.AXIS[a]}`).join(', ');
+    const walk = r.mode === 'walk' ? '<div class="why">Screen walk</div>' : '';
+    return `<td><span class="st ${r.state}"><i></i>${D.STATUS[r.state]}</span>${parts ? `<div class="why">${esc(parts)}</div>` : ''}${walk}</td>`;
   };
   const journeyTable = rows.length ? `
   <h2>Journeys</h2>
   <p class="meta">Each journey on every phone and language. Under a problem: which part failed (how it works, how it looks, or the tracking).</p>
   <table class="grid"><thead><tr><th>Journey</th>${columns.map(x => `<th>${esc(D.platform(x.platform))}<div class="meta">${esc(D.language(x.locale))}</div></th>`).join('')}</tr></thead>
-  <tbody>${journeys.map(j => `<tr><th scope="row">${esc(j.def.name || j.id)}${j.def.critical ? ' <span class="tag">Key</span>' : ''}</th>${columns.map(x => cell(rows.find(r => r.id === j.id && r.ticket.key === j.ticket && r.platform === x.platform && r.locale === x.locale))).join('')}</tr>`).join('')}</tbody></table>` : '';
+  <tbody>${journeys.map(j => `<tr><th scope="row">${esc(j.def.name || j.id)}${j.def.priority ? ` <span class="tag">${esc(j.def.priority)}</span>` : j.def.critical ? ' <span class="tag">Key</span>' : ''}</th>${columns.map(x => cell(rows.find(r => r.id === j.id && r.ticket.key === j.ticket && r.platform === x.platform && r.locale === x.locale))).join('')}</tr>`).join('')}</tbody></table>` : '';
 
   const serious = sev => {
     const list = bySev(sev);

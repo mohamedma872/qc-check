@@ -50,7 +50,15 @@ const MAX_UNLINKED = 300;
 
 const PLATFORM = { device: 'Phone', android: 'Android', ios: 'iOS', huawei: 'Huawei', web: 'Website', 'mobile-web': 'Mobile website' };
 const AXIS = { business: 'How it works', ui: 'How it looks', analytics: 'Tracking' };
-const STATUS = { pass: 'OK', fail: 'Problem', blocked: "Couldn't check", none: 'Not yet', skipped: 'Skipped' };
+const STATUS = { pass: 'OK', fail: 'Problem', blocked: "Couldn't check", none: 'Not yet', skipped: 'Skipped', 'n/a': 'Not judged here' };
+// CSS class of a status ('n/a' is not a usable class name).
+const cls = s => (s === 'n/a' ? 'na' : s);
+// A row's place, marked when the row is only a screen walk.
+const rowPlace = r => `${place(r.platform, r.locale)}${r.mode === 'walk' ? ' · screen walk' : ''}`;
+// The journey's priority tag, or the older Key journey tag.
+const journeyTag = (def, key = 'Key journey') => (def.priority
+  ? ` <span class="tag" title="${def.priority === 'P3' ? 'Reported, does not block the verdict' : 'Release priority'}">${esc(def.priority)}</span>`
+  : def.critical ? ` <span class="tag">${key}</span>` : '');
 const SEVERITY = { critical: 'Blocks release', major: 'Must fix', minor: 'Minor' };
 const TICKET_RESULT = {
   ACCEPT: { cls: 'ok', word: 'Passed' },
@@ -265,8 +273,8 @@ function journeysSection(rows, box, dir, byRow = {}, names = {}) {
   for (const r of rows) if (!journeys.some(j => j.id === r.id && j.ticket === r.ticket.key)) journeys.push({ id: r.id, ticket: r.ticket.key, def: r.def });
   const placePill = (r) => {
     const why = ['pass', 'none', 'skipped'].includes(r.state) ? STATUS[r.state]
-      : Object.keys(AXIS).filter(a => r[a] !== 'pass').map(a => `${AXIS[a]}: ${STATUS[r[a]] || r[a]}`).join(', ');
-    return `<span class="dot-pill ${r.state}" title="${esc(`${place(r.platform, r.locale)}: ${why}`)}"><i></i>${esc(place(r.platform, r.locale))}</span>`;
+      : Object.keys(AXIS).filter(a => r[a] !== 'pass' && r[a] !== 'n/a').map(a => `${AXIS[a]}: ${STATUS[r[a]] || r[a]}`).join(', ');
+    return `<span class="dot-pill ${r.state}" title="${esc(`${rowPlace(r)}: ${why}`)}"><i></i>${esc(rowPlace(r))}</span>`;
   };
   const details = journeys.map((j) => {
     const list = rows.filter(r => r.id === j.id && r.ticket.key === j.ticket);
@@ -274,23 +282,25 @@ function journeysSection(rows, box, dir, byRow = {}, names = {}) {
     return `
     <details class="jrow">
       <summary>
-        <span class="jname">${esc(j.def.name || j.id)}${j.def.critical ? ' <span class="tag">Key journey</span>' : ''}${new Set(rows.map(x => x.ticket.key)).size > 1 ? `<span class="meta"> · ${esc(isLocal(j.ticket) ? 'Whole app' : j.ticket)}</span>` : ''}</span>
+        <span class="jname">${esc(j.def.name || j.id)}${journeyTag(j.def)}${new Set(rows.map(x => x.ticket.key)).size > 1 ? `<span class="meta"> · ${esc(isLocal(j.ticket) ? 'Whole app' : j.ticket)}</span>` : ''}</span>
         <span class="jplaces">${list.map(placePill).join('')}</span>
         <span class="chev" aria-hidden="true"></span>
       </summary>
       <div class="jbody">
       ${steps.length ? `<p class="steps"><span class="meta">Steps</span> ${steps.join(' <span class="arrow">→</span> ')}</p>` : ''}
+      ${j.def.priority === 'P3' ? '<p class="meta">Priority P3: results are reported but do not block the verdict.</p>' : ''}
+      ${j.def.blockedUnless ? `<p class="meta">Needs before it can run: ${esc(j.def.blockedUnless)}</p>` : ''}
       ${list.map(r => `
       <section class="place ${r.state}" id="row-${esc(rowId(r))}">
-        <header><strong>${esc(place(r.platform, r.locale))}</strong><span class="chip ${r.state}">${STATUS[r.state]}</span></header>
-        ${r.state === 'skipped' ? `<p class="meta pad">Skipped on purpose: ${esc(r.skipped.reason)}</p>` : r.state === 'none' ? '<p class="meta pad">Not tested yet.</p>' : `
+        <header><strong>${esc(rowPlace(r))}</strong><span class="chip ${r.state}">${STATUS[r.state]}</span></header>
+        ${r.state === 'skipped' ? `<p class="meta pad">Skipped on purpose: ${esc(r.skipped.reason)}</p>` : r.state === 'none' ? `<p class="meta pad">Not tested yet.${r.needs ? ` Waiting for: ${esc(r.needs)}` : ''}</p>` : `
         ${rowFacts(r, byRow[`${r.ticket.key}|${r.key}`] || [], names)}
         <div class="aspects">${Object.keys(AXIS).map((a) => {
           const d = r.details[a] || {};
           const note = [d.note, a === 'business' ? (r.differences || []).join(', ') : ''].filter(Boolean).join(', ');
           return `<div class="aspect">
             <div class="aname">${AXIS[a]}</div>
-            <div><span class="mark ${r[a]}">${STATUS[r[a]] || r[a]}</span></div>
+            <div><span class="mark ${cls(r[a])}">${STATUS[r[a]] || r[a]}</span></div>
             <div class="anote">${note ? `<p>${esc(humanize(note, {}))}</p>` : ''}<div class="evidence">${(d.evidence || []).map(rel => box.thumb(rel, dir, `${j.def.name || j.id} · ${place(r.platform, r.locale)} · ${AXIS[a]}`)).join(' ')}</div></div>
           </div>`;
         }).join('')}</div>`}
@@ -723,6 +733,7 @@ ${refresh}
   .mark.pass { color:var(--ok); } .mark.pass::before { background:var(--ok); }
   .mark.fail { color:var(--bad); } .mark.fail::before { background:var(--bad); }
   .mark.blocked { color:var(--warn); } .mark.blocked::before { background:var(--warn); }
+  .mark.na { color:var(--muted); font-weight:500; } .mark.na::before { background:transparent; border:1px solid var(--muted); }
   .anote p { margin:0 0 6px; font-size:14px; }
   .rowfacts { display:grid; gap:8px; padding:10px 14px; border-bottom:1px solid var(--line); background:var(--bg); font-size:14px; }
   dl.tdata { display:flex; flex-wrap:wrap; gap:6px; margin:4px 0 0; }

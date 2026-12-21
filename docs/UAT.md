@@ -239,12 +239,32 @@ Funnel checks need to see the events the app sends. Pick one:
 - **Firebase and Adjust verbose logs (Android):** no app change. `qc/funnel.js`
   turns verbose logging on and reads it. Set `analytics.capture` to
   `firebase-verbose`.
-- **In-app analytics viewer:** if the app already has one, its screenshots are
-  the evidence. Set `analytics.capture` to `in-app-viewer`.
+- **In-app analytics viewer:** if the app already has one, export its list
+  after each journey (records with `time`, `platform` (GA4, WebEngage,
+  Adjust), `kind` (event, screen, user), `name`, `token`, `values`) and run
+  `node qc/funnel.js import <export|-> --name <journey>`. It writes a QC_EVENT
+  log with every SDK kept, which `funnel.js verify` and `uat.js observe` read
+  like any other log. Set `analytics.capture` to `in-app-viewer`.
 
 Each funnel in `qc.funnels.json` lists the events of one journey in order, the
 parameters each must carry, events that must never fire, and events that must
 not fire twice. Start from `qc.funnels.example.json`.
+When the app sends to several SDKs, give each step its `source`, so one row
+checks GA4, WebEngage and Adjust together.
+
+### Journey fields
+
+A funnel is also the UAT journey. Besides its events it can say:
+
+| Field | Meaning |
+|---|---|
+| `priority` | `P1`, `P2` or `P3`. P1 makes it a key journey. **P3 rows are advisory**: their results are reported, but a failed or unchecked P3 row does not hold the verdict (problems written up on it still count by their severity). |
+| `locales` | The languages it runs in full (default: every batch language). |
+| `walk` | Languages it only walks, per platform, for example `{"ar": ["android"]}`: a screen check for language and layout. A walk row is judged on the UI only. |
+| `events: false` | A journey with no analytics (no `steps`). It is judged on business and UI only; its analytics result shows "Not judged here". |
+| `blockedUnless` | What the journey needs before it can run (test data, a backend switch). Shown on its rows and in `uat.js status` until they are observed. |
+| `source` on a step or the funnel | The SDK the step must come from: `ga4`, `webengage`, `adjust`. Steps are in order **per SDK**; the order between SDKs is not checked. |
+| `kind` on a step | `user` for identity and user attribute calls (for example WebEngage `userLogin`, `setUserAttribute`); default `event`. |
 
 ## 4. Run a batch
 

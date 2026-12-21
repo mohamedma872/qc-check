@@ -257,4 +257,75 @@ test('CLI verify exits 0 on PASS and 3 on FAIL', () => {
   assert.strictEqual(run('nope').status, 1);
 });
 
+// An in-app viewer export: GA4, WebEngage and Adjust records, newest first.
+const VIEWER = [
+  { time: '2026-12-21T10:00:03.000Z', platform: 'Adjust', kind: 'event', name: 'Ecommerce Purchase', token: 'gjh24l', values: { revenue: 39 } },
+  { time: '2026-12-21T10:00:02.500Z', platform: 'WebEngage', kind: 'event', name: 'Checkout Completed', values: { 'Transaction Id': 'NWED1' } },
+  { time: '2026-12-21T10:00:02.000Z', platform: 'GA4', kind: 'event', name: 'purchase', values: { transaction_id: 'NWED1', value: 39 } },
+  { time: '2026-12-21T10:00:01.000Z', platform: 'WebEngage', kind: 'event', name: 'Checkout Started', values: {} },
+  { time: '2026-12-21T10:00:00.500Z', platform: 'GA4', kind: 'event', name: 'begin_checkout', values: {} },
+  { time: '2026-12-21T09:59:00.000Z', platform: 'WebEngage', kind: 'user', name: 'userLogin', values: { userId: 'a***@x.com' } },
+];
+
+test('a viewer export becomes QC_EVENT lines, oldest first, every SDK kept', () => {
+  // Pretty-printed objects one after another, as the viewer's Copy gives them.
+  const text = VIEWER.map(r => JSON.stringify(r, null, 2)).join('\n');
+  const lines = funnel.importViewer(text);
+  assert.strictEqual(lines.length, 6);
+  const events = funnel.parseEvents(lines.join('\n'));
+  assert.deepStrictEqual(events.map(e => `${e.source}:${e.kind}:${e.name}`), [
+    'webengage:user:userLogin', 'ga4:event:begin_checkout', 'webengage:event:Checkout Started',
+    'ga4:event:purchase', 'webengage:event:Checkout Completed', 'adjust:event:Ecommerce Purchase',
+  ]);
+  assert.strictEqual(events[5].params.event_token, 'gjh24l');
+  assert.strictEqual(events[1].ts, Date.parse('2026-12-21T10:00:00.500Z') / 1000);
+  // A JSON array works as well.
+  assert.strictEqual(funnel.importViewer(JSON.stringify(VIEWER)).length, 6);
+});
+
+test('steps are in order per SDK and kind, not across SDKs', () => {
+  const events = funnel.parseEvents(funnel.importViewer(JSON.stringify(VIEWER)).join('\n'));
+  const f = { id: 'order', steps: [
+    { event: 'Checkout Started', source: 'webengage' },
+    { event: 'Checkout Completed', source: 'webengage', once: true },
+    { event: 'begin_checkout', source: 'ga4' },
+    { event: 'purchase', source: 'ga4', once: true },
+    { event: 'Ecommerce Purchase', source: 'adjust', once: true },
+    { event: 'userLogin', source: 'webengage', kind: 'user' },
+  ] };
+  const r = funnel.verify(f, events);
+  assert.strictEqual(r.status, 'PASS', r.violations.join('; '));
+  // Within one SDK the order still counts.
+  const wrong = { id: 'w', steps: [{ event: 'purchase', source: 'ga4' }, { event: 'begin_checkout', source: 'ga4' }] };
+  assert.strictEqual(funnel.verify(wrong, events).status, 'FAIL');
+  // A user call never stands in for an event of the same name, nor the other way.
+  assert.strictEqual(funnel.verify({ id: 'k', steps: [{ event: 'userLogin', source: 'webengage' }] }, events).status, 'FAIL');
+  // A funnel-wide source applies to steps without one, and to forbid rules.
+  assert.strictEqual(funnel.verify({ id: 's', source: 'adjust', steps: [{ event: 'purchase' }] }, events).status, 'FAIL');
+  assert.strictEqual(funnel.verify({ id: 's', source: 'ga4', steps: [{ event: 'purchase' }], forbid: [{ event: 'Checkout Completed' }] }, events).status, 'PASS');
+  // once counts per SDK: GA4 purchase once, though other SDKs report the order too.
+  const twice = events.concat([{ ...events[3], line: 99 }]);
+  assert.match(funnel.verify({ id: 'o', steps: [{ event: 'purchase', source: 'ga4', once: true }] }, twice).violations.join(), /fired 2 times/);
+});
+
+test('a journey without analytics sets "events": false and lists no steps', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qc-funnel-'));
+  const file = path.join(dir, 'f.json');
+  fs.writeFileSync(file, JSON.stringify({ funnels: [{ id: 'first-launch', events: false }] }));
+  assert.strictEqual(funnel.loadDefs(file).length, 1);
+  fs.writeFileSync(file, JSON.stringify({ funnels: [{ id: 'first-launch', events: false, steps: [{ event: 'x' }] }] }));
+  assert.throws(() => funnel.loadDefs(file), /sets "events": false but lists steps/);
+  fs.writeFileSync(file, JSON.stringify({ funnels: [{ id: 'a' }] }));
+  assert.throws(() => funnel.loadDefs(file), /set "events": false/);
+});
+
+test('CLI import writes the converted log and counts records per SDK', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qc-funnel-'));
+  fs.writeFileSync(path.join(dir, 'copy.txt'), VIEWER.map(r => JSON.stringify(r)).join(''));
+  const run = cp.spawnSync(process.execPath, [path.join(__dirname, '..', 'runtime', 'funnel.js'), 'import', 'copy.txt', '--out', 'out.log'], { cwd: dir, encoding: 'utf8' });
+  assert.strictEqual(run.status, 0, run.stderr);
+  assert.match(run.stdout, /6 records \(webengage 3, ga4 2, adjust 1\)/);
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'out.log'), 'utf8').trim().split('\n').length, 6);
+});
+
 console.log(`\n${passed} funnel test(s) passed`);

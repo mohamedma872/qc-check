@@ -134,7 +134,10 @@ never fire and events that must not fire twice.
 
    Without it, `node qc/funnel.js prepare` turns on Firebase and Adjust verbose
    logging (Android), which `funnel.js` also reads. An in-app analytics viewer
-   is a third choice: screenshot it as evidence.
+   is a third choice: export its list after the journey and run
+   `node qc/funnel.js import <export|-> --name <journey>-<platform>-<locale>`.
+   The log keeps every SDK (GA4, WebEngage, Adjust) and user calls; never
+   filter it to one SDK. Screenshot the viewer as well.
 2. Around each journey:
 
    ```
@@ -291,6 +294,16 @@ accepted ticket to `acceptStatus` only when `writeBack` in `qc.uat.json` is
 When the batch has flow-policy.json, use this section for funnel selection
 and recording. It supersedes manual selection and the separate funnel check in
 section 3. Keep the ticket criteria, build checks and defect evidence rules.
+
+Each planned row may carry `priority` (P1, P2, P3), `mode: "walk"` and
+`needs`. Run P1 rows first, then P2, then P3. A **walk** row is a screen check
+in that language: screenshots, the language scan of section 4b, and only the
+`ui` axis in the observation (business and analytics are not judged). A row
+with `needs` can't run until that data or switch exists: if it is still
+missing, observe it `blocked` with the note "needs <what>", never `fail`. For a
+journey with `"events": false` leave `analytics` out of the observation. When
+a step names a `source`, the analytics log must hold that SDK's calls (import
+the in-app viewer with every SDK, or use the QC tap).
 
 1. For LOCAL_FLOW skip Jira reads and writes. Use the approved journeys in
    the policy as local criteria. For real tickets record title and criteria

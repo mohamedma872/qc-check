@@ -10,6 +10,10 @@ const NATIVE = ['device', 'android', 'ios', 'huawei'];
 const PLATFORMS = [...NATIVE, 'web', 'mobile-web'];
 const sha256 = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const axes = ['business', 'analytics', 'ui'];
+const PRIORITIES = ['P1', 'P2', 'P3'];
+// An axis a row does not judge (no analytics for the journey, or a screen
+// walk that only looks at the screens): shown, never counted.
+const NOT_JUDGED = 'n/a';
 function requireValue(ok, message) { if (!ok) throw new Error(message); }
 
 function catalog(root) {
@@ -21,8 +25,20 @@ function catalog(root) {
       'Funnel ' + f.id + ': impact must be a list of words');
     requireValue(f.platforms === undefined || (Array.isArray(f.platforms) && f.platforms.length > 0 && f.platforms.every(x => PLATFORMS.includes(x))),
       'Funnel ' + f.id + ': platforms must be a non-empty list of ' + PLATFORMS.join(', '));
+    requireValue(f.priority === undefined || PRIORITIES.includes(f.priority),
+      'Funnel ' + f.id + ': priority must be one of ' + PRIORITIES.join(', '));
+    requireValue(f.locales === undefined || (Array.isArray(f.locales) && f.locales.length > 0 && f.locales.every(l => typeof l === 'string' && l)),
+      'Funnel ' + f.id + ': locales must be a non-empty list of language codes');
+    requireValue(f.walk === undefined || (f.walk && typeof f.walk === 'object' && !Array.isArray(f.walk) &&
+      Object.values(f.walk).every(list => Array.isArray(list) && list.length > 0 && list.every(x => PLATFORMS.includes(x)))),
+      'Funnel ' + f.id + ': walk maps a language to a non-empty list of platforms (' + PLATFORMS.join(', ') + ')');
+    requireValue(!f.walk || !f.locales || Object.keys(f.walk).every(l => !f.locales.includes(l)),
+      'Funnel ' + f.id + ': a language is either run in full (locales) or walked (walk), not both');
+    requireValue(f.blockedUnless === undefined || (typeof f.blockedUnless === 'string' && f.blockedUnless.trim()),
+      'Funnel ' + f.id + ': blockedUnless must say what is needed');
     const journey = uat.criticalJourneys?.find(j => (j.funnel || j.id) === f.id);
-    return { ...f, critical: f.critical ?? !!journey, journey: f.journey || journey?.steps || [] };
+    const critical = f.critical ?? (f.priority ? f.priority === 'P1' : !!journey);
+    return { ...f, critical, journey: f.journey || journey?.steps || [] };
   });
 }
 
@@ -83,13 +99,38 @@ function platformsFor(defs, scope, platforms, failed = [], text = '') {
   return platforms.filter(p => chosen.some(f => applies(f, p)));
 }
 
+// One row per journey, platform and language. A journey can name the
+// languages it runs in full (locales, default: every batch language) and the
+// languages it only walks (walk: language -> platforms), where the screens
+// are looked at for language and layout and nothing else. Rows carry the
+// journey's priority and what they wait for (blockedUnless).
 function plan(t, policy, locales) {
   const text = [t.key, t.title, JSON.stringify(t.criteria)].join(' ');
   const defs = select(policy.defs, policy.scope, text, policy.failed);
-  return defs.flatMap(f => policy.platforms.filter(platform => applies(f, platform)
-  ).flatMap(platform => locales.map(locale => ({
-    id: f.id, platform, locale, key: [f.id, platform, locale].join(':'),
-  }))));
+  return defs.flatMap((f) => {
+    const extra = {
+      ...(f.priority ? { priority: f.priority } : {}),
+      ...(f.blockedUnless ? { needs: f.blockedUnless } : {}),
+    };
+    const full = f.locales ? locales.filter(l => f.locales.includes(l)) : locales;
+    const rows = policy.platforms.filter(platform => applies(f, platform)).flatMap(platform => full.map(locale => ({
+      id: f.id, platform, locale, key: [f.id, platform, locale].join(':'), ...extra,
+    })));
+    for (const [locale, platforms] of Object.entries(f.walk || {})) {
+      if (!locales.includes(locale) || full.includes(locale)) continue;
+      for (const platform of policy.platforms.filter(x => platforms.includes(x) && applies(f, x))) {
+        rows.push({ id: f.id, platform, locale, key: [f.id, platform, locale].join(':'), mode: 'walk', ...extra });
+      }
+    }
+    return rows;
+  });
+}
+
+// The axes a row is judged on: a screen walk looks at the UI only, and a
+// journey without analytics is not judged on analytics.
+function judgedAxes(f, row) {
+  if (row && row.mode === 'walk') return ['ui'];
+  return f && f.events === false ? ['business', 'ui'] : axes;
 }
 
 // Observed values are per checkpoint. Monetary values use integer minor units.
@@ -147,8 +188,15 @@ function record(dir, t, row, f, data, evidence, tokens = {}, capturedAt = '', ba
     }
   }
   const details = {};
+  const judged = judgedAxes(f, row);
   for (const axis of axes) {
     const item = data[axis] || {};
+    if (!judged.includes(axis)) {
+      details[axis] = { id: 'flow:' + row.key + ':' + axis, title: row.key + ' ' + axis, kind: axis, locale: row.locale,
+        status: NOT_JUDGED, note: row.mode === 'walk' ? 'Screen walk: language and layout only' : 'No analytics for this journey',
+        evidence: [], at: new Date().toISOString() };
+      continue;
+    }
     let status = item.status || 'blocked';
     let note = item.note || '';
     let files = evidence(item.evidence || []);
@@ -184,7 +232,9 @@ function record(dir, t, row, f, data, evidence, tokens = {}, capturedAt = '', ba
     if (axis === 'business' && t.key === 'LOCAL_FLOW') check.criterion = 'journey:' + f.id;
     details[axis] = check;
   }
-  t.checks = t.checks.filter(c => !Object.values(details).some(d => d.id === c.id)).concat(Object.values(details));
+  // Only judged axes become checks: a not-judged axis has no evidence to keep.
+  t.checks = t.checks.filter(c => !Object.values(details).some(d => d.id === c.id))
+    .concat(Object.values(details).filter(d => d.status !== NOT_JUDGED));
   row.details = details;
   row.values = data.values || {};
   row.testData = testData(data.testData);
@@ -202,6 +252,7 @@ function rows(t, exists, dir = '') {
     if (row.skipped) return { ticket: t.key, ...row, business: 'skipped', analytics: 'skipped', ui: 'skipped', verdict: 'SKIPPED' };
     const statuses = axes.map(a => {
       const c = row.details?.[a];
+      if (c && c.status === NOT_JUDGED) return NOT_JUDGED;
       if (!c || !exists(c.evidence)) return 'blocked';
       // A log saved before hashes were kept cannot be shown unchanged.
       if (a === 'analytics' && !c.hash) return 'blocked';
@@ -209,7 +260,7 @@ function rows(t, exists, dir = '') {
       return c.status;
     });
     const [business, analytics, ui] = statuses;
-    return { ticket: t.key, ...row, business, analytics, ui,
+    return { ticket: t.key, ...row, business, analytics, ui, advisory: row.priority === 'P3',
       verdict: statuses.includes('fail') ? 'REJECT' : statuses.includes('blocked') ? 'NEEDS HUMAN' : 'ACCEPT' };
   });
 }
@@ -218,10 +269,11 @@ function compare(rows, defs) {
   const issues = [];
   for (const r of rows) {
     const fields = defs.find(f => f.id === r.id)?.compare || [];
+    if (r.mode === 'walk') continue;
     for (const field of fields) {
       const [stage, name] = field.split('.');
       const value = r.values?.[stage]?.[name];
-      const peers = rows.filter(other => other.id === r.id && other.locale === r.locale && other.platform !== r.platform);
+      const peers = rows.filter(other => other.id === r.id && other.locale === r.locale && other.platform !== r.platform && other.mode !== 'walk');
       if (value == null) { if (peers.length) issues.push('Missing ' + field + ' on ' + r.key); }
       else if (rows.some(other => other.id === r.id && other.locale === r.locale &&
         other.platform !== r.platform && other.values?.[stage]?.[name] != null &&
@@ -230,4 +282,4 @@ function compare(rows, defs) {
   }
   return issues;
 }
-module.exports = { PLATFORMS, catalog, select, previous, plan, applies, platformsFor, business, record, rows, compare, testData, screenPath };
+module.exports = { PLATFORMS, PRIORITIES, NOT_JUDGED, judgedAxes, catalog, select, previous, plan, applies, platformsFor, business, record, rows, compare, testData, screenPath };

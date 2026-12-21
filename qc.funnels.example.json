@@ -1,5 +1,5 @@
 {
-  "_comment": "Funnels a UAT batch checks. Copy to qc.funnels.json and replace the events with your app's event dictionary. Values: a literal, \"*\" (present), {\"absent\": true}, {\"oneOf\": [...]}, {\"pattern\": \"regex\"}.",
+  "_comment": "Funnels a UAT batch checks. Copy to qc.funnels.json and replace the events with your app's event dictionary. Values: a literal, \"*\" (present), {\"absent\": true}, {\"oneOf\": [...]}, {\"pattern\": \"regex\"}. Journey fields (see docs/UAT.md): priority P1|P2|P3, locales, walk, events false, blockedUnless; a step can name its source (ga4, webengage, adjust) and kind (user).",
   "funnels": [
     {
       "id": "checkout",
@@ -42,6 +42,39 @@
         { "event": "view_item" }
       ],
       "forbid": [{ "event": "search", "params": { "search_term": { "absent": true } } }]
+    },
+    {
+      "id": "add-to-cart-all-sdks",
+      "name": "Product to cart, every SDK",
+      "priority": "P1",
+      "impact": ["cart", "add to cart"],
+      "steps": [
+        { "event": "add_to_cart", "source": "ga4", "params": { "currency": "*", "value": "*" } },
+        { "event": "view_cart", "source": "ga4" },
+        { "event": "Added To Cart", "source": "webengage", "params": { "sku": "*" } },
+        { "event": "Cart Updated", "source": "webengage" },
+        { "event": "Add To Cart", "source": "adjust", "params": { "event_token": "*" } }
+      ]
+    },
+    {
+      "id": "sign-in-identity",
+      "name": "Sign in sets the user",
+      "priority": "P2",
+      "locales": ["en"],
+      "walk": { "ar": ["android"] },
+      "steps": [
+        { "event": "login", "source": "ga4" },
+        { "event": "userLogin", "source": "webengage", "kind": "user" },
+        { "event": "User Logged In", "source": "webengage" }
+      ]
+    },
+    {
+      "id": "force-update",
+      "name": "Force update screen",
+      "priority": "P3",
+      "events": false,
+      "blockedUnless": "the backend sets the minimum version above the build for 15 minutes",
+      "journey": ["set the minimum version", "open the app", "see the update screen"]
     }
   ]
 }
