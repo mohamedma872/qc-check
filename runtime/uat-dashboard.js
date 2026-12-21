@@ -50,7 +50,7 @@ const MAX_UNLINKED = 300;
 
 const PLATFORM = { device: 'Phone', android: 'Android', ios: 'iPhone', huawei: 'Huawei', web: 'Website', 'mobile-web': 'Mobile website' };
 const AXIS = { business: 'Works', ui: 'Looks right', analytics: 'Tracking' };
-const STATUS = { pass: 'OK', fail: 'Problem', blocked: "Couldn't check", none: 'Not yet' };
+const STATUS = { pass: 'OK', fail: 'Problem', blocked: "Couldn't check", none: 'Not yet', skipped: 'Skipped' };
 const SEVERITY = { critical: 'Blocks release', major: 'Must fix', minor: 'Minor' };
 const TICKET_RESULT = {
   ACCEPT: { cls: 'ok', word: 'Passed' },
@@ -159,7 +159,7 @@ function journeyData(p, dir) {
     if (!t.flowPlan || !t.flowPlan.length) continue;
     const defs = t.flowDefs || [];
     for (const r of matrix(t, dir)) {
-      r.state = !r.details ? 'none' : r.verdict === 'ACCEPT' ? 'pass' : r.verdict === 'REJECT' ? 'fail' : 'blocked';
+      r.state = r.skipped ? 'skipped' : !r.details ? 'none' : r.verdict === 'ACCEPT' ? 'pass' : r.verdict === 'REJECT' ? 'fail' : 'blocked';
       r.ticket = t;
       r.def = defs.find(f => f.id === r.id) || { id: r.id };
       out.push(r);
@@ -187,6 +187,7 @@ function journeysSection(rows, box, dir) {
   const multi = new Set(rows.map(r => r.ticket.key)).size > 1;
   const cell = (r) => {
     if (!r) return '<td class="na" title="Not part of this test">–</td>';
+    if (r.state === 'skipped') return `<td><a class="chip skipped" href="#row-${esc(rowId(r))}" title="${esc(r.skipped.reason)}">Skipped</a></td>`;
     const weak = r.state === 'none' ? '' : Object.keys(AXIS).filter(a => r[a] !== 'pass').map(a => `${AXIS[a]}: ${STATUS[r[a]] || r[a]}`).join(', ');
     return `<td><a class="chip ${r.state}" href="#row-${esc(rowId(r))}" title="${esc(place(r.platform, r.locale))}">${STATUS[r.state]}</a>${weak ? `<div class="why">${esc(weak)}</div>` : ''}</td>`;
   };
@@ -195,7 +196,8 @@ function journeysSection(rows, box, dir) {
         ${columns.map(c => cell(rows.find(r => r.id === j.id && r.ticket.key === j.ticket && r.platform === c.platform && r.locale === c.locale))).join('')}</tr>`).join('');
   const details = journeys.map((j) => {
     const list = rows.filter(r => r.id === j.id && r.ticket.key === j.ticket);
-    const worst = list.some(r => r.state === 'fail') ? 'fail' : list.some(r => r.state === 'blocked') ? 'blocked' : list.every(r => r.state === 'pass') ? 'pass' : 'none';
+    const counted = list.filter(r => r.state !== 'skipped');
+    const worst = !counted.length ? 'skipped' : counted.some(r => r.state === 'fail') ? 'fail' : counted.some(r => r.state === 'blocked') ? 'blocked' : counted.every(r => r.state === 'pass') ? 'pass' : 'none';
     const steps = (j.def.journey || []).length ? `<ol class="steps">${j.def.journey.map(s => `<li>${esc(typeof s === 'string' ? s : JSON.stringify(s))}</li>`).join('')}</ol>` : '';
     return `
     <details class="journey">
@@ -203,14 +205,14 @@ function journeysSection(rows, box, dir) {
       ${steps ? `<p class="meta">What the tester does:</p>${steps}` : ''}
       ${list.map(r => `
       <div class="place" id="row-${esc(rowId(r))}">
-        <h4>${esc(place(r.platform, r.locale))} <span class="chip ${r.state}">${STATUS[r.state]}</span></h4>
-        ${r.state === 'none' ? '<p class="meta">Not tested yet.</p>' : `
-        <ul class="aspects">${Object.keys(AXIS).map((a) => {
+        <h4><span class="chip ${r.state}">${STATUS[r.state]}</span> ${esc(place(r.platform, r.locale))}</h4>
+        ${r.state === 'skipped' ? `<p class="meta">Skipped on purpose: ${esc(r.skipped.reason)}</p>` : r.state === 'none' ? '<p class="meta">Not tested yet.</p>' : `
+        <dl class="aspects">${Object.keys(AXIS).map((a) => {
           const d = r.details[a] || {};
           const note = [d.note, a === 'business' ? (r.differences || []).join(', ') : ''].filter(Boolean).join(', ');
-          return `<li><span class="chip small ${r[a]}">${STATUS[r[a]] || r[a]}</span> <strong>${AXIS[a]}</strong>${note ? ` <span class="meta">${esc(humanize(note, {}))}</span>` : ''}
-            <div class="evidence">${(d.evidence || []).map(rel => box.thumb(rel, dir, `${j.def.name || j.id} · ${place(r.platform, r.locale)} · ${AXIS[a]}`)).join(' ')}</div></li>`;
-        }).join('')}</ul>`}
+          return `<dt><span class="chip ${r[a]}">${STATUS[r[a]] || r[a]}</span><strong>${AXIS[a]}</strong></dt>
+            <dd>${note ? `<p>${esc(humanize(note, {}))}</p>` : ''}<div class="evidence">${(d.evidence || []).map(rel => box.thumb(rel, dir, `${j.def.name || j.id} · ${place(r.platform, r.locale)} · ${AXIS[a]}`)).join(' ')}</div></dd>`;
+        }).join('')}</dl>`}
       </div>`).join('')}
     </details>`;
   }).join('');
@@ -219,7 +221,13 @@ function journeysSection(rows, box, dir) {
     <p class="meta">Each journey is tested on every phone and language. Click a result to see what was checked and the screenshots.</p>
     <div class="scroll"><table class="grid"><thead><tr><th>Journey</th>${columns.map(c => `<th>${esc(platform(c.platform))}<div class="meta">${esc(language(c.locale))}</div></th>`).join('')}</tr></thead>
     <tbody>${grid}</tbody></table></div>
-    <p class="legend"><span class="chip pass">OK</span> works, looks right and tracking is correct · <span class="chip fail">Problem</span> something is wrong · <span class="chip blocked">Couldn't check</span> a step could not be tested · <span class="chip none">Not yet</span> not tested yet</p>
+    <ul class="legend">
+      <li><span class="chip pass">OK</span> works, looks right and tracking is correct</li>
+      <li><span class="chip fail">Problem</span> something is wrong</li>
+      <li><span class="chip blocked">Couldn't check</span> a step could not be tested</li>
+      ${rows.some(r => r.state === 'skipped') ? '<li><span class="chip skipped">Skipped</span> left out of this run on purpose</li>' : ''}
+      <li><span class="chip none">Not yet</span> not tested yet</li>
+    </ul>
     <h3>What was checked</h3>
     ${details}
   </section>`;
@@ -227,11 +235,13 @@ function journeysSection(rows, box, dir) {
 
 // ------------------------------------------------------------------ problems
 
-function problemsSection(p, dir, CATEGORIES, box, names) {
+function problemsSection(p, dir, CATEGORIES, box, names, issueSkipped) {
   const live = [];
   const dropped = [];
+  let skipped = 0;
   for (const k of p.order) {
     for (const i of p.tickets[k].issues) {
+      if (issueSkipped(p.tickets[k], i)) { skipped += 1; continue; }
       const ok = !dir || ((i.evidence || []).length && i.evidence.every(rel => fs.existsSync(path.join(dir, rel))));
       (ok ? live : dropped).push({ ...i, ticket: k });
     }
@@ -251,7 +261,8 @@ function problemsSection(p, dir, CATEGORIES, box, names) {
     : '';
   return `
   <section class="card" id="issues"><h2>Problems found <span class="pill">${live.length}</span></h2>
-    ${live.length ? `<div class="problems">${cards}</div>` : '<p class="meta">No problems found so far. Every problem listed here comes with a screenshot or log that shows it.</p>'}${gone}</section>`;
+    ${live.length ? `<div class="problems">${cards}</div>` : '<p class="meta">No problems found so far. Every problem listed here comes with a screenshot or log that shows it.</p>'}${gone}
+    ${skipped ? `<p class="meta">${skipped} more found on skipped journeys are not counted.</p>` : ''}</section>`;
 }
 
 // ------------------------------------------------------------------ tickets
@@ -430,8 +441,9 @@ function technicalSection(p, dir, jiraDraft, box, overall) {
 // ------------------------------------------------------------------ page
 
 function statusOf(p, overall, c, rows, open) {
-  const done = rows.filter(r => r.state !== 'none').length;
-  const total = rows.length;
+  const counted = rows.filter(r => r.state !== 'skipped');
+  const done = counted.filter(r => r.state !== 'none').length;
+  const total = counted.length;
   const tickets = p.order.filter(k => !isLocal(k)).length;
   if (p.status === 'done') {
     if (overall === 'PASS') return { cls: 'ok', title: 'Passed', text: total ? 'Every journey works on every phone and language.' : 'Every ticket passed its checks.' };
@@ -446,14 +458,15 @@ function statusOf(p, overall, c, rows, open) {
 function counters(c, rows) {
   if (rows.length) {
     const n = s => rows.filter(r => r.state === s).length;
-    return [['ok', n('pass'), 'Passed'], ['bad', n('fail'), 'Problems'], ['warn', n('blocked'), "Couldn't check"], ['muted', n('none'), 'Not yet']];
+    const list = [['ok', n('pass'), 'Passed'], ['bad', n('fail'), 'Problems'], ['warn', n('blocked'), "Couldn't check"], ['muted', n('none'), 'Not yet']];
+    return n('skipped') ? list.concat([['muted', n('skipped'), 'Skipped']]) : list;
   }
   return [['ok', c.accepted, 'Passed'], ['bad', c.rejected, 'Failed'], ['warn', c.needsHuman, 'Needs your decision'], ['run', c.running, 'Testing'], ['muted', c.queued, 'Not started']];
 }
 
 function render(p, { dir = null, live = false, record = false } = {}) {
   // eslint-disable-next-line global-require
-  const { counts, overallOf, CATEGORIES, jiraDraft } = require('./uat.js');
+  const { counts, overallOf, CATEGORIES, jiraDraft, issueSkipped } = require('./uat.js');
   const c = counts(p);
   const overall = p.status === 'done' ? overallOf(p) : 'IN PROGRESS';
   const open = p.needs.map((n, i) => ({ ...n, n: i + 1 })).filter(n => !n.resolved);
@@ -467,7 +480,7 @@ function render(p, { dir = null, live = false, record = false } = {}) {
   const needs = open.length ? `
   <section class="card needs" id="needs"><h2>Needs your decision <span class="pill">${open.length}</span></h2>
     <p class="meta">Testing cannot go further on these without an answer from someone on the team.</p>
-    <ul class="plain">${open.map(n => `<li>${esc(humanize(n.note, names))} <span class="meta">${isLocal(n.ticket) ? '' : `${esc(n.ticket)} · `}since ${esc(when(n.at))}</span></li>`).join('')}</ul></section>` : '';
+    <ul class="asks">${open.map(n => `<li><p>${esc(humanize(n.note, names))}</p><div class="meta">${isLocal(n.ticket) ? '' : `${esc(n.ticket)} · `}Waiting since ${esc(when(n.at))}</div></li>`).join('')}</ul></section>` : '';
   const now = p.now && p.status !== 'done' ? `
   <section class="card now"><h2>Testing now</h2>
     <p>${esc(humanize(p.now.text, names))} <span class="meta">since ${esc(when(p.now.at))}</span></p>
@@ -483,7 +496,7 @@ function render(p, { dir = null, live = false, record = false } = {}) {
     needs,
     now,
     journeysSection(rows, box, dir),
-    problemsSection(p, dir, CATEGORIES, box, names),
+    problemsSection(p, dir, CATEGORIES, box, names, issueSkipped),
     ticketsSection(p, names),
     languagesSection(p),
     securitySection(p, dir, box),
@@ -530,7 +543,7 @@ ${refresh}
   .bar { height:8px; background:var(--none-bg); border-radius:4px; overflow:hidden; max-width:420px; }
   .bar span { display:block; height:100%; background:var(--run); }
   .chip { display:inline-block; white-space:nowrap; font-weight:600; font-size:13px; border-radius:999px; padding:2px 10px; text-decoration:none; }
-  .chip.small { font-size:12px; padding:1px 8px; min-width:100px; text-align:center; }
+  .chip.skipped { background:transparent; color:var(--muted); border:1px dashed var(--line); }
   .chip.pass, .chip.ok { background:var(--ok-bg); color:var(--ok); }
   .chip.fail, .chip.bad { background:var(--bad-bg); color:var(--bad); }
   .chip.blocked, .chip.warn { background:var(--warn-bg); color:var(--warn); }
@@ -546,13 +559,19 @@ ${refresh}
   table.grid td.na { color:var(--muted); }
   .why { font-size:12px; color:var(--muted); margin-top:3px; }
   td.why ul { margin:0; padding-left:16px; font-size:13px; }
-  .legend { font-size:13px; color:var(--muted); display:flex; flex-wrap:wrap; gap:6px 12px; align-items:center; }
+  .legend { list-style:none; padding:0; margin:12px 0 0; font-size:13px; color:var(--muted); display:flex; flex-wrap:wrap; gap:8px 22px; }
+  .legend li { display:flex; align-items:center; gap:8px; white-space:nowrap; }
   details.journey { border-top:1px solid var(--line); padding:10px 0; }
   details.journey .place { margin:10px 0 4px 18px; }
-  details.journey .place h4 { margin:8px 0 4px; display:flex; gap:8px; align-items:center; }
+  details.journey .place h4 { margin:8px 0 6px; display:flex; gap:10px; align-items:center; }
+  details.journey .place h4 .chip { min-width:118px; text-align:center; }
   ol.steps { margin:4px 0 8px 18px; padding-left:18px; font-size:14px; }
-  ul.aspects { list-style:none; padding:0; margin:0; }
-  ul.aspects li { padding:4px 0; }
+  dl.aspects { display:grid; grid-template-columns:240px minmax(0,1fr); gap:10px 14px; margin:0 0 6px; }
+  dl.aspects dt { display:flex; align-items:flex-start; gap:10px; }
+  dl.aspects dt .chip { min-width:118px; text-align:center; }
+  dl.aspects dt strong { padding-top:2px; }
+  dl.aspects dd { margin:0; font-size:14px; }
+  dl.aspects dd p { margin:2px 0 6px; color:var(--muted); }
   ul.plain { margin:6px 0; padding-left:18px; } ul.plain li { margin:3px 0; }
   .problems { display:grid; grid-template-columns:repeat(auto-fill, minmax(340px,1fr)); gap:12px; margin-top:10px; }
   .problem { border:1px solid var(--line); border-left:5px solid var(--warn); border-radius:10px; padding:12px 14px; }
@@ -571,6 +590,10 @@ ${refresh}
   .file { font-size:13px; }
   .gone { color:var(--bad); font-size:12px; }
   .needs { border-color:var(--warn); border-left:6px solid var(--warn); }
+  ul.asks { list-style:none; padding:0; margin:10px 0 0; display:grid; gap:10px; }
+  ul.asks li { border-top:1px solid var(--line); padding-top:10px; }
+  ul.asks li:first-child { border-top:0; padding-top:0; }
+  ul.asks p { margin:0 0 2px; }
   .blocker { border-color:var(--bad); border-left:6px solid var(--bad); }
   .gallery { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px,1fr)); gap:10px; margin:6px 0 10px; }
   .shot { margin:0; } .shot figcaption { font-size:12px; padding:4px 2px; word-break:break-word; }
@@ -593,7 +616,7 @@ ${refresh}
   .lightbox img { max-width:100%; max-height:calc(100vh - 120px); object-fit:contain; }
   .lightbox p { color:#eee; font-size:14px; }
   .lightbox .close { position:absolute; top:8px; right:18px; color:#fff; font-size:24px; text-decoration:none; }
-  @media (max-width:760px) { .status { grid-template-columns:1fr; } .facts { grid-template-columns:repeat(2, minmax(0,1fr)); } .problems { grid-template-columns:1fr; } }
+  @media (max-width:760px) { dl.aspects { grid-template-columns:1fr; } .status { grid-template-columns:1fr; } .facts { grid-template-columns:repeat(2, minmax(0,1fr)); } .problems { grid-template-columns:1fr; } }
 </style>
 </head>
 <body><main>

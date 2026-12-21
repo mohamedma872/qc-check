@@ -168,6 +168,8 @@ function record(dir, t, row, f, data, evidence, tokens = {}, capturedAt = '') {
 // edited after its observation counts as blocked until it is observed again.
 function rows(t, exists, dir = '') {
   return (t.flowPlan || []).map(row => {
+    // A row a person chose to leave out of this run: no result, no verdict.
+    if (row.skipped) return { ticket: t.key, ...row, business: 'skipped', analytics: 'skipped', ui: 'skipped', verdict: 'SKIPPED' };
     const statuses = axes.map(a => {
       const c = row.details?.[a];
       if (!c || !exists(c.evidence)) return 'blocked';
