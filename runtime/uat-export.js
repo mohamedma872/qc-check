@@ -67,9 +67,11 @@ function summary(p, dir) {
 
   const issues = [];
   let skippedIssues = 0;
+  const waived = [];
   for (const k of p.order) {
     for (const i of p.tickets[k].issues) {
       if (issueSkipped(p.tickets[k], i)) { skippedIssues += 1; continue; }
+      if (i.waived) { waived.push({ ...i, ...D.issueParts(i, names) }); continue; }
       if (!(i.evidence || []).length || !i.evidence.every(rel => fs.existsSync(path.join(dir, rel)))) continue;
       issues.push({ ...i, ticket: k, ...D.issueParts(i, names) });
     }
@@ -179,6 +181,10 @@ function summary(p, dir) {
   <h2>Left out of this run</h2>
   <ul class="asks">${skippedJourneys.map(n => `<li>${esc(n)}: ${esc((skippedRows.find(r => (r.def.name || r.id) === n).skipped || {}).reason || '')}</li>`).join('')}</ul>
   ${skippedIssues ? `<p class="meta">${skippedIssues} problem${skippedIssues === 1 ? '' : 's'} found there ${skippedIssues === 1 ? 'is' : 'are'} not counted.</p>` : ''}` : ''}
+  ${waived.length ? `
+  <h2>Set aside by the team <span class="count">${waived.length}</span></h2>
+  <p class="meta">Recorded during testing, then set aside; they do not count toward the result.</p>
+  <ul class="asks">${waived.map(i => `<li>${esc(i.title)}${i.where ? ` <span class="meta">${esc(i.where)}</span>` : ''}<div class="meta">Why: ${esc(i.waived.reason)}</div></li>`).join('')}</ul>` : ''}
   ${!issues.length && !rows.length ? '<p>No problems were found.</p>' : ''}
 
   <footer class="meta">Batch ${esc(p.batch)}. Every problem here was seen on a device and has a screenshot or log; the full evidence is in the QA export.</footer>
