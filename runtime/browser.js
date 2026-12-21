@@ -12,13 +12,22 @@ const isLocal = url => url.protocol === 'http:' && LOCAL.includes(url.hostname);
 // GA4 item fields in a /g/collect pr1 value (idSKU~nmName~...).
 const GA4_ITEM = { id:'item_id', nm:'item_name', br:'item_brand', ca:'item_category', va:'item_variant', pr:'price', qt:'quantity' };
 
-// Test secrets (QC_WEB_*) are typed only on hosts the tester pins outside the
-// repository, in QC_WEB_TRUSTED_HOSTS (comma-separated host names), or on a
-// local fixture. A URL changed in qc.web.json by a pull request is not enough.
+// Test secrets (QC_WEB_*) are typed only where the tester pins it outside the
+// repository, in QC_WEB_TRUSTED_HOSTS (comma-separated): an HTTPS host name
+// (`uat.example.com`), or a local fixture with its port (`127.0.0.1:8080`).
+// A URL or origin changed in qc.web.json by a pull request is not enough, and
+// loopback is not trusted for being loopback.
 function trustedHost(url, env = process.env) {
-  if (isLocal(url)) return true;
   const pinned = String(env.QC_WEB_TRUSTED_HOSTS || '').split(',').map(h => h.trim().toLowerCase()).filter(Boolean);
-  return url.protocol === 'https:' && pinned.includes(url.hostname.toLowerCase());
+  if (isLocal(url)) return pinned.includes(url.host.toLowerCase());
+  return url.protocol === 'https:' && (pinned.includes(url.hostname.toLowerCase()) || pinned.includes(url.host.toLowerCase()));
+}
+
+// qc.config.json and qc.web.json, read once. A browser batch passes the same
+// snapshot to every settings() call and saves `raw` as its evidence.
+function readWeb(root) {
+  const raw = fs.readFileSync(path.join(root,'qc.web.json'), 'utf8');
+  return { cfg: JSON.parse(fs.readFileSync(path.join(root,'qc.config.json'))), config: JSON.parse(raw), raw };
 }
 
 // Playwright from the tester's workspace first, then from wherever this
@@ -31,9 +40,8 @@ function loadPlaywright(root) {
   }
 }
 
-function settings(root, env, platform, options = {}) {
-  const cfg = JSON.parse(fs.readFileSync(path.join(root,'qc.config.json')));
-  const config = JSON.parse(fs.readFileSync(path.join(root,'qc.web.json')));
+function settings(root, env, platform, options = {}, snapshot = readWeb(root)) {
+  const { cfg, config } = snapshot;
   if (!isWeb(platform) || !['uat','staging','stag','test','dev','local'].includes(env) ||
       cfg.backend?.protectedEnvs?.some(x => x.toLowerCase() === env) || !Object.hasOwn(config.urls, env))
     throw new Error('Configure an unprotected test environment in qc.web.json');
@@ -41,10 +49,14 @@ function settings(root, env, platform, options = {}) {
   if (url.username || url.password || url.search || url.hash || !(url.protocol === 'https:' || isLocal(url)))
     throw new Error('Use a clean HTTPS test URL or local HTTP fixture');
   // Resource origins: HTTPS only, plain HTTP only for a local fixture.
+  // Equivalent spellings (upper-case host, explicit :443) are accepted and
+  // stored in their normal form.
   const resourceOrigins = (config.resourceOrigins || []).map(o => {
     let u;
     try { u = new URL(o); } catch { throw new Error('Invalid resource origin in qc.web.json'); }
-    if (u.origin !== o.replace(/\/$/,'') || !(u.protocol === 'https:' || isLocal(u)))
+    if (u.username || u.password || u.search || u.hash || u.pathname !== '/')
+      throw new Error('A resource origin is scheme, host and port only: ' + o);
+    if (!(u.protocol === 'https:' || isLocal(u)))
       throw new Error('Resource origins must be HTTPS origins (plain HTTP only for localhost): ' + o);
     return u.origin;
   });
@@ -143,13 +155,15 @@ async function execute(settings, dir, row) {
   const { config, url, platform, browser, device, engine, context, launch, trusted } = settings;
   const journey = config.journeys?.[row.id];
   const steps = journey?.[platform] || journey?.steps;
-  const data = {key:row.key, values:{}};
+  // When this capture started: a slower, older run never replaces a newer one.
+  const data = {key:row.key, values:{}, capturedAt:new Date().toISOString()};
   const blocked = note => ({...data, business:{status:'blocked',note}, ui:{status:'blocked',note}, analytics:{note}});
   if (!Array.isArray(steps) || !steps.length) return blocked('No approved browser actions for this row');
   if (steps.some(([op,,key])=>op==='fillEnv' && (!/^QC_WEB_/.test(key) || !process.env[key])))
     return blocked('Missing configured test input');
-  if (steps.some(([op])=>op==='fillEnv') && !trusted)
-    return blocked('Test secrets are typed only on hosts pinned in QC_WEB_TRUSTED_HOSTS: ' + url.hostname + ' is not');
+  const secrets = steps.some(([op])=>op==='fillEnv');
+  if (secrets && !trusted)
+    return blocked('Test secrets are typed only on hosts pinned in QC_WEB_TRUSTED_HOSTS: ' + url.host + ' is not');
   if (!steps.some(([op])=>['text','visible','hidden','direction','focus','label'].includes(op)))
     return blocked('Include an explicit expected outcome in the journey');
   const target = new URL((journey.path || '').replaceAll('{locale}',encodeURIComponent(row.locale)),url);
@@ -179,12 +193,15 @@ async function execute(settings, dir, row) {
     instance = await engine.launch(launch);
     const ctx = await instance.newContext({...context, locale:row.locale === 'default' ? 'en' : row.locale, serviceWorkers:'block'});
     ctx.setDefaultTimeout(config.timeoutMs || 8000);
-    const origins = new Set([url.origin,...settings.resourceOrigins]);
+    // While test secrets are in use the page may reach only pinned origins: a
+    // resource origin added in qc.web.json cannot receive what was typed.
+    const reachable = secrets ? settings.resourceOrigins.filter(o => trustedHost(new URL(o))) : settings.resourceOrigins;
+    const origins = new Set([url.origin,...reachable]);
     await ctx.route('**/*',route => {
       const request = route.request();
       const origin = new URL(request.url()).origin;
       const allowed = request.isNavigationRequest() ? origin === url.origin : origins.has(origin);
-      if (!allowed) diagnostics.errors.push('Unapproved origin blocked');
+      if (!allowed) diagnostics.errors.push(secrets && settings.resourceOrigins.includes(origin) ? 'Unpinned origin blocked while test secrets are in use' : 'Unapproved origin blocked');
       return allowed ? route.continue() : route.abort();
     });
     // Choose one event stream so the same event is not counted twice.
@@ -289,4 +306,4 @@ async function execute(settings, dir, row) {
     if (instance) await instance.close();
   }
 }
-module.exports = {settings,execute,isWeb,trustedHost};
+module.exports = {settings,readWeb,execute,isWeb,trustedHost};

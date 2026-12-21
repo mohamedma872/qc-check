@@ -157,6 +157,11 @@
           "type": "integer",
           "default": 180,
           "description": "Abort the agent after this long. A full device pass is slow; do not set it low."
+        },
+        "draftEnv": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Environment variables, by exact name, the funnel-drafting agent may receive besides PATH, HOME, locale and terminal settings. Name only what the agent needs to sign in, for example ANTHROPIC_API_KEY."
         }
       }
     },

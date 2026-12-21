@@ -104,9 +104,12 @@ Use Playwright selectors and at least one explicit assertion. Available actions:
   text also accepts a locale-to-text object. Use fillEnv with a QC_WEB_
   environment variable name for credentials. fillEnv runs only when the
   test URL's host is listed in the QC_WEB_TRUSTED_HOSTS environment
-  variable (comma-separated host names, set by the tester, never in the
-  repository) or is a local fixture; otherwise the row is blocked, so a URL
-  changed in qc.web.json cannot receive your secrets. viewport takes width
+  variable (comma-separated, set by the tester, never in the repository):
+  an HTTPS host name such as `uat.example.com`, or a local fixture with its
+  port such as `127.0.0.1:8080`. Otherwise the row is blocked, so a URL
+  changed in qc.web.json cannot receive your secrets. While a journey types
+  secrets, the page can reach only pinned origins: a resourceOrigins entry
+  that is not pinned is blocked and named in the diagnostics. viewport takes width
   and height.
 - read takes a selector, stage.field and optional "integer" for whole minor
   units. Use these fields for totals and consistency rules in qc.funnels.json.
@@ -130,7 +133,9 @@ failed requests can reject a row. Inspect diagnostics for expected errors.
 Use approved test origins only. The runner accepts configured unprotected
 uat, staging, stag, test, dev and local environments. Navigation stays on
 the configured origin. List extra HTTPS API and asset origins in
-resourceOrigins; a plain HTTP origin is refused unless it is localhost.
+resourceOrigins (scheme, host and port only, stored in normal form, so
+`https://EXAMPLE.com:443` is `https://example.com`); a plain HTTP
+origin is refused unless it is localhost.
 qc.web.json is read once per batch and saved in the batch folder, so editing
 it mid-run does not change later rows. A row blocked by a failed page or
 browser keeps its diagnostics file as evidence. External payment navigations are intentionally unavailable.
