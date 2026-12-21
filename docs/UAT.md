@@ -244,13 +244,21 @@ Funnel checks need to see the events the app sends. Pick one:
   Adjust), `kind` (event, screen, user), `name`, `token`, `values`) and run
   `node qc/funnel.js import <export|-> --name <journey>`. It writes a QC_EVENT
   log with every SDK kept, which `funnel.js verify` and `uat.js observe` read
-  like any other log. Set `analytics.capture` to `in-app-viewer`.
+  like any other log. Set `analytics.capture` to `in-app-viewer`. Values that
+  identify a person (email, phone, names, user ids, tokens, addresses) are
+  replaced by `<redacted, N characters>`: a step can check they are there,
+  not what they are. Each import gets the next unused number in `events/`.
 
 Each funnel in `qc.funnels.json` lists the events of one journey in order, the
 parameters each must carry, events that must never fire, and events that must
 not fire twice. Start from `qc.funnels.example.json`.
 When the app sends to several SDKs, give each step its `source`, so one row
-checks GA4, WebEngage and Adjust together.
+checks GA4, WebEngage and Adjust together. Steps are in order within each
+SDK, not across SDKs. A step without a `source` takes the earliest unused
+record of any SDK and is ordered within that record's SDK; one record never
+satisfies two steps. `once` and `noDuplicates` count within one SDK: the same
+event sent once by GA4 and once by WebEngage is not a duplicate. Browser
+captures (gtag, dataLayer, GA4 collect hits) are recorded as `ga4`.
 
 ### Journey fields
 

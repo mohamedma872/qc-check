@@ -32,6 +32,10 @@
 // funnel-wide "source") and its kind ("kind": "user" for identity and user
 // attribute calls; the default is "event"). Steps are in order per SDK: the
 // order between two SDKs (or between events and user calls) is not checked.
+// A step without a source takes the earliest unused matching record of any
+// SDK, and is ordered within that record's SDK. One record satisfies at most
+// one step. "once" and "noDuplicates" count within one SDK: the same event
+// sent once by GA4 and once by WebEngage is not a duplicate.
 // A journey with no analytics at all sets "events": false and no steps.
 //
 // Expected parameter values: a literal (compared as text), "*" (present and
@@ -352,17 +356,31 @@ function paramProblems(spec, event) {
   return Object.keys(want).filter(k => !valueMatches(want[k], event.params || {}, k));
 }
 
+// The SDK a source names. Browser captures of gtag, dataLayer and GA4 collect
+// hits were labelled "web" before they were labelled "ga4": both mean GA4.
+function sdkOf(source) {
+  const s = String(source || '').trim().toLowerCase();
+  return SDK_NAMES[s] || s;
+}
+
+function kindOf(x) {
+  return String((x && x.kind) || 'event').toLowerCase();
+}
+
+// One ordering lane per SDK and kind.
+function laneOf(event) {
+  return `${sdkOf(event.source)}|${kindOf(event)}`;
+}
+
 function sameSource(spec, event) {
-  const kind = String(spec.kind || 'event').toLowerCase();
-  return (!spec.source || String(spec.source).toLowerCase() === String(event.source).toLowerCase()) &&
-    kind === String(event.kind || 'event').toLowerCase();
+  return (!spec.source || sdkOf(spec.source) === sdkOf(event.source)) && kindOf(spec) === kindOf(event);
 }
 
 // An in-app analytics viewer's export, as events. The export is a JSON array
 // or JSON objects one after another (newest first or not): each record has
 // time, platform (GA4, WebEngage, Adjust), kind (event, screen, user), name,
 // an optional token (the Adjust event token) and values.
-const SDK_NAMES = { ga4: 'ga4', firebase: 'ga4', 'google analytics': 'ga4', webengage: 'webengage', adjust: 'adjust' };
+const SDK_NAMES = { ga4: 'ga4', firebase: 'ga4', 'google analytics': 'ga4', web: 'ga4', webengage: 'webengage', adjust: 'adjust' };
 function viewerRecords(text) {
   const src = String(text);
   const out = [];
@@ -395,13 +413,37 @@ function viewerRecords(text) {
   return out;
 }
 
+// Values that identify a person. The imported log goes into the run's QA
+// bundle, so these are replaced by their length: a step can still check that
+// the value is there ("*"), not what it is.
+const PII_KEY = /user_?id|customer_?id|e-?mail|phone|mobile|msisdn|(?:first|last|full|user)[\s_-]?name|^name$|address|birth|^dob$|token|password|secret/i;
+const EMAIL = /[^\s@]+@[^\s@]+\.[^\s@]+/;
+function redactValues(values, recordName, kind) {
+  const personal = kind === 'user' && PII_KEY.test(String(recordName));
+  const out = {};
+  for (const [k, v] of Object.entries(values)) {
+    const empty = v === null || v === undefined || String(v) === '';
+    const hide = !empty && (personal || PII_KEY.test(k) || EMAIL.test(String(v))) && !/^<\d+ characters>$/.test(String(v));
+    out[k] = hide ? `<redacted, ${String(v).length} characters>` : v;
+  }
+  return out;
+}
+
 function importViewer(text) {
+  // Records with a readable time in time order, then those without one in the
+  // order of the export (a total order, so the sort is stable and transitive).
   const records = viewerRecords(text)
     .map((r, n) => ({ r, n, t: Date.parse(r.time) }))
-    .sort((a, b) => (Number.isNaN(a.t) || Number.isNaN(b.t) ? a.n - b.n : a.t - b.t || a.n - b.n));
+    .sort((a, b) => {
+      const ua = Number.isNaN(a.t);
+      const ub = Number.isNaN(b.t);
+      if (ua !== ub) return ua ? 1 : -1;
+      return (ua ? 0 : a.t - b.t) || a.n - b.n;
+    });
   return records.map(({ r, t }) => {
     const platform = String(r.platform || r.sdk || '').trim().toLowerCase();
-    const values = r.values && typeof r.values === 'object' && !Array.isArray(r.values) ? r.values : { value: r.values };
+    const raw = r.values && typeof r.values === 'object' && !Array.isArray(r.values) ? r.values : { value: r.values };
+    const values = redactValues(raw, r.name, String(r.kind || 'event').toLowerCase());
     const params = r.token ? { ...values, event_token: String(r.token) } : values;
     const line = `QC_EVENT ${JSON.stringify({ name: String(r.name), params, sdk: SDK_NAMES[platform] || platform || 'qc', kind: String(r.kind || 'event') })}`;
     return Number.isNaN(t) ? line : `${(t / 1000).toFixed(3)} ${line}`;
@@ -421,35 +463,39 @@ function verify(funnel, events, { duplicateWindowSeconds = 2 } = {}) {
   const steps = [];
   const violations = [];
   const unreadable = [];
-  // One position per SDK and kind: each SDK's events are in order, and so are
-  // its user calls; SDKs among themselves are not (each queues its own calls).
-  const cursors = {};
+  // One position per SDK and kind (the lane of the record a step used): each
+  // SDK's events are in order, and so are its user calls; SDKs among
+  // themselves are not (each queues its own calls). A record used by one step
+  // is not used again.
+  const last = {};
+  const used = new Set();
+  const take = i => { used.add(i); last[laneOf(events[i])] = i; };
   const withSource = rule => (rule.source || !funnel.source ? rule : { ...rule, source: funnel.source });
   for (const raw of funnel.steps) {
     const spec = withSource(raw);
-    const lane = `${String(spec.source || '').toLowerCase()}|${String(spec.kind || 'event').toLowerCase()}`;
-    let cursor = cursors[lane] || 0;
     let found = null;
     let nearMiss = null;
-    for (let i = cursor; i < events.length; i++) {
+    for (let i = 0; i < events.length; i++) {
       const e = events[i];
-      if (e.name !== spec.event || !sameSource(spec, e)) continue;
+      if (used.has(i) || e.name !== spec.event || !sameSource(spec, e)) continue;
+      if (i <= (last[laneOf(e)] ?? -1)) continue;
       const problems = paramProblems(spec, e);
       if (problems.length === 0) { found = { index: i, event: e }; break; }
-      if (!nearMiss) nearMiss = { event: e, problems };
+      if (!nearMiss) nearMiss = { index: i, event: e, problems };
     }
     if (found) {
+      const sdk = sdkOf(found.event.source);
       const entry = { event: spec.event, ...(spec.source ? { source: spec.source } : {}), status: 'pass', line: found.event.line, params: found.event.params };
       if (spec.once) {
-        const count = events.filter(e => e.name === spec.event && sameSource(spec, e)).length;
+        const count = events.filter(e => e.name === spec.event && sameSource(spec, e) && sdkOf(e.source) === sdk).length;
         if (count !== 1) {
           entry.status = 'duplicate';
           entry.count = count;
-          violations.push(`${spec.event} fired ${count} times, expected once`);
+          violations.push(`${spec.event}${sdk ? ` (${sdk})` : ''} fired ${count} times, expected once`);
         }
       }
       steps.push(entry);
-      cursor = found.index + 1;
+      take(found.index);
     } else if (spec.optional) {
       steps.push({ event: spec.event, status: 'skipped' });
     } else if (nearMiss && nearMiss.event.cut && nearMiss.problems.every(k => !(k in (nearMiss.event.params || {})))) {
@@ -458,7 +504,7 @@ function verify(funnel, events, { duplicateWindowSeconds = 2 } = {}) {
       // matched after it, and report the row as not checkable.
       steps.push({ event: spec.event, status: 'cut', line: nearMiss.event.line, params: nearMiss.event.params, unread: nearMiss.problems });
       unreadable.push(`${spec.event} at line ${nearMiss.event.line}: the log line is cut off before ${nearMiss.problems.join(', ')}`);
-      cursor = events.indexOf(nearMiss.event) + 1;
+      take(nearMiss.index);
     } else if (nearMiss) {
       steps.push({ event: spec.event, status: 'params', line: nearMiss.event.line, params: nearMiss.event.params, wrong: nearMiss.problems });
       violations.push(`${spec.event} at line ${nearMiss.event.line} has wrong or missing ${nearMiss.problems.join(', ')}`);
@@ -466,7 +512,6 @@ function verify(funnel, events, { duplicateWindowSeconds = 2 } = {}) {
       steps.push({ event: spec.event, status: 'missing' });
       violations.push(`${spec.event}${spec.source ? ` (${spec.source})` : ''} was not sent${steps.length > 1 ? ' after the previous step' : ''}`);
     }
-    cursors[lane] = cursor;
   }
   for (const raw of funnel.forbid || []) {
     const rule = withSource(raw);
@@ -478,12 +523,17 @@ function verify(funnel, events, { duplicateWindowSeconds = 2 } = {}) {
     }
   }
   for (const name of funnel.noDuplicates || []) {
-    const list = events.filter(e => e.name === name);
-    for (let i = 1; i < list.length; i++) {
-      const a = list[i - 1];
-      const b = list[i];
-      const close = a.ts !== null && b.ts !== null ? b.ts - a.ts <= duplicateWindowSeconds : b.line - a.line <= 3;
-      if (close && samePayload(a, b)) violations.push(`${name} sent twice at lines ${a.line} and ${b.line}`);
+    // Compared within one SDK and kind: GA4 and WebEngage each sending the
+    // event once is one send per SDK, not a duplicate.
+    const lanes = {};
+    for (const e of events) if (e.name === name) (lanes[laneOf(e)] = lanes[laneOf(e)] || []).push(e);
+    for (const list of Object.values(lanes)) {
+      for (let i = 1; i < list.length; i++) {
+        const a = list[i - 1];
+        const b = list[i];
+        const close = a.ts !== null && b.ts !== null ? b.ts - a.ts <= duplicateWindowSeconds : b.line - a.line <= 3;
+        if (close && samePayload(a, b)) violations.push(`${name} sent twice at lines ${a.line} and ${b.line}`);
+      }
     }
   }
   return {
@@ -498,6 +548,43 @@ function verify(funnel, events, { duplicateWindowSeconds = 2 } = {}) {
 }
 
 // ------------------------------------------------------------------ files
+
+// A file written whole or not at all: the text goes to a temporary file
+// beside it, which then takes its name.
+function writeWhole(file, text) {
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}-${Date.now()}.tmp`);
+  try {
+    fs.writeFileSync(tmp, text, { flag: 'wx' });
+    fs.renameSync(tmp, file);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
+// The next numbered log in dir (NNN-label.log), after the highest number
+// there. The complete text is linked to its name, which fails if the name is
+// taken, so two imports at once never share or overwrite a file and a reader
+// never sees half a log. Returns the path.
+function writeNumbered(dir, label, text) {
+  const numbers = fs.readdirSync(dir).map(f => /^(\d{3,})-.*\.log$/.exec(f)).filter(Boolean).map(m => Number(m[1]));
+  let n = numbers.length ? Math.max(...numbers) + 1 : 1;
+  const tmp = path.join(dir, `.${label}.${process.pid}-${Date.now()}.tmp`);
+  fs.writeFileSync(tmp, text, { flag: 'wx' });
+  try {
+    for (;;) {
+      const file = path.join(dir, `${String(n).padStart(3, '0')}-${label}.log`);
+      try {
+        fs.linkSync(tmp, file);
+        return file;
+      } catch (e) {
+        if (e.code !== 'EEXIST') throw e;
+        n += 1;
+      }
+    }
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
 
 function loadDefs(file) {
   if (!fs.existsSync(file)) throw new Error(`no funnel definitions at ${file}`);
@@ -608,15 +695,15 @@ function main(argv) {
     const from = args._[1];
     if (!from) { console.error('import needs the viewer export file, or - for standard input'); return 1; }
     const lines = importViewer(fs.readFileSync(from === '-' ? 0 : from, 'utf8'));
+    const text = `${lines.join('\n')}\n`;
     let file;
-    if (typeof args.out === 'string') file = path.resolve(args.out);
-    else {
-      const dir = eventsDir();
+    if (typeof args.out === 'string') {
+      file = path.resolve(args.out);
+      writeWhole(file, text);
+    } else {
       const label = String(args.name || 'viewer').replace(/[^A-Za-z0-9._-]/g, '-');
-      const taken = fs.readdirSync(dir).filter(f => /^\d{3}-.*\.log$/.test(f)).length;
-      file = path.join(dir, `${String(taken + 1).padStart(3, '0')}-${label}.log`);
+      file = writeNumbered(eventsDir(), label, text);
     }
-    fs.writeFileSync(file, `${lines.join('\n')}\n`);
     const events = parseEvents(lines.join('\n'), { tokens, apps });
     const bySdk = {};
     for (const e of events) bySdk[e.source] = (bySdk[e.source] || 0) + 1;
@@ -686,9 +773,7 @@ function main(argv) {
       return ts !== null && ts >= mark.epoch && /QC_EVENT|Logging event|\bFA\b|FA-SVC|Adjust/.test(l);
     }).map(l => device.redactLine(l, { max: 16000 }));
     const label = String(args.name || name).replace(/[^A-Za-z0-9._-]/g, '-');
-    const taken = fs.readdirSync(dir).filter(f => /^\d{3}-.*\.log$/.test(f)).length;
-    const file = path.join(dir, `${String(taken + 1).padStart(3, '0')}-${label}.log`);
-    fs.writeFileSync(file, `${keep.join('\n')}\n`);
+    const file = writeNumbered(dir, label, `${keep.join('\n')}\n`);
     const count = parseEvents(keep.join('\n'), { tokens, apps }).length;
     console.log(`OK: ${keep.length} analytics lines, ${count} events, saved ${file}`);
     if (count === 0) console.warn('WARN: no events found. Run funnel.js prepare first, or use a build with the QC event tap.');
@@ -707,4 +792,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { parseEvents, parseBundle, uploadBlocks, fillCut, projectApps, verify, loadDefs, valueMatches, importViewer, viewerRecords, main };
+module.exports = { writeNumbered, writeWhole, parseEvents, parseBundle, uploadBlocks, fillCut, projectApps, verify, loadDefs, valueMatches, importViewer, viewerRecords, main };

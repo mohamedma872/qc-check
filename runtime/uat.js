@@ -261,6 +261,34 @@ function checkAdvisory(t, c, keys = advisoryKeys(t)) {
   const m = /^flow:(.+):(business|analytics|ui)$/.exec(c.id || '');
   return !!m && keys.has(m[1]);
 }
+// Journeys whose rows are all P3: their journey criterion is advisory too.
+function advisoryJourneys(t) {
+  const rows = (t.flowPlan || []).filter(r => !r.skipped);
+  return new Set(rows.filter(r => r.priority === 'P3').map(r => r.id)
+    .filter(id => rows.every(r => r.id !== id || r.priority === 'P3')));
+}
+
+// A re-plan with the same rows takes the journeys' current priority, mode and
+// needs. A row whose mode changed (a full run became a screen walk, or the
+// other way) was judged on other axes: its result is dropped and it is
+// observed again.
+function refreshPlan(t, plan) {
+  for (const [i, fresh] of plan.entries()) {
+    const row = t.flowPlan[i];
+    const modeChanged = (row.mode || 'full') !== (fresh.mode || 'full');
+    for (const field of ['priority', 'needs', 'mode']) {
+      if (fresh[field] === undefined) delete row[field];
+      else row[field] = fresh[field];
+    }
+    if (modeChanged && row.details) {
+      const prefix = 'flow:' + row.key + ':';
+      t.checks = t.checks.filter(c => !String(c.id || '').startsWith(prefix));
+      for (const field of ['details', 'values', 'testData', 'path', 'capturedAt']) delete row[field];
+      t.verdict = null;
+    }
+  }
+}
+
 function checkSkipped(t, c, keys = skippedKeys(t)) {
   const m = /^flow:(.+):(business|analytics|ui)$/.exec(c.id || '');
   return !!m && keys.has(m[1]);
@@ -303,9 +331,12 @@ function computeVerdict(t, { dir, needs = [], languages = null } = {}) {
     if (i.severity === 'critical' || i.severity === 'major') reject.push(`${i.id} ${i.severity}: ${i.title}`);
   }
   if (t.criteria.length === 0) human.push('no acceptance criteria were found in the ticket or its parent story');
+  const advisoryJourney = advisoryJourneys(t);
   for (const cr of t.criteria) {
     const passed = t.checks.some(c => c.criterion === cr.id && c.status === 'pass' && evidenceExists(dir, c.evidence));
     const tried = t.checks.some(c => c.criterion === cr.id);
+    // A P3 journey never blocks, observed or not.
+    if (/^journey:/.test(cr.id) && advisoryJourney.has(cr.id.slice('journey:'.length))) continue;
     if (!passed && !tried) human.push(`criterion ${cr.id} has no check`);
   }
   // Every language of the batch needs at least one check on the ticket.
@@ -942,6 +973,7 @@ function command(cmd, args, dir, deps) {
       const plan = flows.plan(t, p.flow, locales);
       if (!plan.length) throw new Error('No applicable platforms');
       if (t.flowPlan && t.flowPlan.map(r => r.key).join() !== plan.map(r => r.key).join()) throw new Error('Scope changed. Start a fresh run.');
+      if (t.flowPlan) refreshPlan(t, plan);
       t.flowPlan = t.flowPlan || plan;
       // Prerequisites follow the rows actually planned: browser-only rows
       // need no phone setup, and any native row needs it.
@@ -1265,7 +1297,7 @@ function command(cmd, args, dir, deps) {
 }
 
 module.exports = {
-  main, computeVerdict, buildReport, languageCoverage, cellText, jiraDraft, overallOf, counts, createServer, parseTickets, emptyProgress, newTicket, matrix, issueSkipped,
+  main, computeVerdict, buildReport, languageCoverage, cellText, jiraDraft, overallOf, counts, createServer, parseTickets, emptyProgress, newTicket, matrix, issueSkipped, refreshPlan,
   CATEGORIES, VERDICTS, CHECK_KINDS,
 };
 

@@ -78,6 +78,8 @@ function settings(root, env, platform, options = {}, snapshot = readWeb(root)) {
 }
 
 // Capture object pushes and gtag event calls, retaining only explicitly allowed fields.
+// They are GA4's (gtag and the GTM dataLayer feed GA4), so they are recorded as
+// sdk 'ga4', the source a funnel step names.
 function instrumentation(keys) {
   const layer = window.dataLayer = window.dataLayer || [];
   const push = layer.push;
@@ -96,7 +98,7 @@ function instrumentation(keys) {
         if (scalar(value)) params[key] = value;
       }
       window.__qcPending = (window.__qcPending || 0) + 1;
-      window.qcCapture({name, params, sdk:'web'}).catch(() => {}).finally(() => { window.__qcPending -= 1; });
+      window.qcCapture({name, params, sdk:'ga4'}).catch(() => {}).finally(() => { window.__qcPending -= 1; });
     }
     return push.apply(this,entries);
   };
@@ -225,7 +227,7 @@ async function execute(settings, dir, row) {
           if (fields.has('ep.'+key)) params[key] = fields.get('ep.'+key);
           if (fields.has('epn.'+key)) params[key] = Number(fields.get('epn.'+key));
         }
-        events.push({name:fields.get('en'),params,sdk:'web'});
+        events.push({name:fields.get('en'),params,sdk:'ga4'});
       }
     });
     else {
@@ -234,7 +236,7 @@ async function execute(settings, dir, row) {
             !/^[\w.:-]+$/.test(event.name)) return;
         const params = Object.fromEntries(keys.filter(k=>['string','number','boolean'].includes(typeof event.params?.[k]))
           .map(k=>[k,event.params[k]]));
-        events.push({name:event.name,params,sdk:'web'});
+        events.push({name:event.name,params,sdk:'ga4'});
       });
       await ctx.addInitScript(instrumentation, keys);
     }

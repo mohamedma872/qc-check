@@ -78,7 +78,11 @@ function summary(p, dir) {
     if (!r) return '<td class="na">–</td>';
     const parts = ['pass', 'none', 'skipped'].includes(r.state) ? ''
       : Object.keys(D.AXIS).filter(a => r[a] !== 'pass' && r[a] !== 'n/a').map(a => `${D.AXIS[a]}`).join(', ');
-    const walk = r.mode === 'walk' ? '<div class="why">Screen walk</div>' : '';
+    // An axis not judged on this row is said so, never left out silently.
+    const notJudged = Object.keys(D.AXIS).filter(a => r[a] === 'n/a').map(a => D.AXIS[a]).join(', ');
+    const scope = r.mode === 'walk' ? `Screen walk${notJudged ? `, not judged: ${notJudged}` : ''}`
+      : notJudged ? `Not judged: ${notJudged}` : '';
+    const walk = scope ? `<div class="why">${esc(scope)}</div>` : '';
     return `<td><span class="st ${r.state}"><i></i>${D.STATUS[r.state]}</span>${parts ? `<div class="why">${esc(parts)}</div>` : ''}${walk}</td>`;
   };
   const journeyTable = rows.length ? `

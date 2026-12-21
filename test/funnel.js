@@ -278,6 +278,12 @@ test('a viewer export becomes QC_EVENT lines, oldest first, every SDK kept', () 
     'ga4:event:purchase', 'webengage:event:Checkout Completed', 'adjust:event:Ecommerce Purchase',
   ]);
   assert.strictEqual(events[5].params.event_token, 'gjh24l');
+  // Values are kept: event parameters as they are, personal ones redacted.
+  assert.strictEqual(events[3].params.transaction_id, 'NWED1');
+  assert.strictEqual(Number(events[3].params.value), 39);
+  assert.strictEqual(Number(events[5].params.revenue), 39);
+  assert.strictEqual(events[4].params['Transaction Id'], 'NWED1');
+  assert.strictEqual(events[0].params.userId, '<redacted, 10 characters>');
   assert.strictEqual(events[1].ts, Date.parse('2026-12-21T10:00:00.500Z') / 1000);
   // A JSON array works as well.
   assert.strictEqual(funnel.importViewer(JSON.stringify(VIEWER)).length, 6);
@@ -325,7 +331,97 @@ test('CLI import writes the converted log and counts records per SDK', () => {
   const run = cp.spawnSync(process.execPath, [path.join(__dirname, '..', 'runtime', 'funnel.js'), 'import', 'copy.txt', '--out', 'out.log'], { cwd: dir, encoding: 'utf8' });
   assert.strictEqual(run.status, 0, run.stderr);
   assert.match(run.stdout, /6 records \(webengage 3, ga4 2, adjust 1\)/);
-  assert.strictEqual(fs.readFileSync(path.join(dir, 'out.log'), 'utf8').trim().split('\n').length, 6);
+  // The file holds the converted records, not only six lines.
+  const written = funnel.parseEvents(fs.readFileSync(path.join(dir, 'out.log'), 'utf8'));
+  const expected = funnel.parseEvents(funnel.importViewer(JSON.stringify(VIEWER)).join('\n'));
+  const shape = list => list.map(e => ({ name: e.name, source: e.source, kind: e.kind, params: e.params, ts: e.ts }));
+  assert.deepStrictEqual(shape(written), shape(expected));
+  assert.strictEqual(written[3].params.transaction_id, 'NWED1');
+  assert.ok(!fs.readFileSync(path.join(dir, 'out.log'), 'utf8').includes('a***@x.com'));
+  assert.deepStrictEqual(fs.readdirSync(dir).filter(f => f.endsWith('.tmp')), []);
+});
+
+test('numbered logs never overwrite each other, gaps included', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qc-funnel-'));
+  fs.writeFileSync(path.join(dir, '001-a.log'), 'one\n');
+  fs.writeFileSync(path.join(dir, '003-b.log'), 'three\n');
+  const file = funnel.writeNumbered(dir, 'b', 'four\n');
+  assert.strictEqual(path.basename(file), '004-b.log');
+  assert.strictEqual(fs.readFileSync(path.join(dir, '003-b.log'), 'utf8'), 'three\n');
+  // A name taken meanwhile (another import) moves on to the next number.
+  fs.writeFileSync(path.join(dir, '005-c.log'), 'five\n');
+  const next = funnel.writeNumbered(dir, 'c', 'six\n');
+  assert.strictEqual(path.basename(next), '006-c.log');
+  assert.strictEqual(fs.readFileSync(path.join(dir, '005-c.log'), 'utf8'), 'five\n');
+  assert.deepStrictEqual(fs.readdirSync(dir).filter(f => f.endsWith('.tmp')), []);
+  funnel.writeWhole(path.join(dir, 'whole.log'), 'all\n');
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'whole.log'), 'utf8'), 'all\n');
+});
+
+test('viewer records without a readable time go last, in export order', () => {
+  const mixed = [
+    { time: '2026-12-21T10:00:05Z', platform: 'GA4', name: 'c' },
+    { time: 'later', platform: 'GA4', name: 'x' },
+    { time: '2026-12-21T10:00:01Z', platform: 'GA4', name: 'a' },
+    { platform: 'GA4', name: 'y' },
+    { time: '2026-12-21T10:00:03Z', platform: 'GA4', name: 'b' },
+  ];
+  const names = funnel.parseEvents(funnel.importViewer(JSON.stringify(mixed)).join('\n')).map(e => e.name);
+  assert.deepStrictEqual(names, ['a', 'b', 'c', 'x', 'y']);
+});
+
+test('user records with personal values are redacted, other values kept', () => {
+  const recs = [
+    { time: '2026-12-21T10:00:00Z', platform: 'WebEngage', kind: 'user', name: 'setUserEmail', values: { email: 'q@x.com' } },
+    { time: '2026-12-21T10:00:01Z', platform: 'WebEngage', kind: 'user', name: 'setUserFirstName', values: { 'first name': 'Sara' } },
+    { time: '2026-12-21T10:00:02Z', platform: 'GA4', kind: 'user', name: 'setUserProperty', values: { city: 'Riyadh' } },
+    { time: '2026-12-21T10:00:03Z', platform: 'WebEngage', kind: 'user', name: 'setPushToken', values: { token: '<152 characters>' } },
+    { time: '2026-12-21T10:00:04Z', platform: 'GA4', kind: 'event', name: 'login', values: { method: 'email', contact: 'q@x.com' } },
+  ];
+  const text = funnel.importViewer(JSON.stringify(recs)).join('\n');
+  assert.ok(!text.includes('q@x.com') && !text.includes('Sara'));
+  const e = funnel.parseEvents(text);
+  assert.strictEqual(e[0].params.email, '<redacted, 7 characters>');
+  assert.strictEqual(e[1].params['first name'], '<redacted, 4 characters>');
+  assert.strictEqual(e[2].params.city, 'Riyadh');
+  assert.strictEqual(e[3].params.token, '<152 characters>');
+  assert.strictEqual(e[4].params.method, 'email');
+  // A redacted value is still there for a "*" step.
+  assert.strictEqual(funnel.verify({ id: 'u', steps: [{ event: 'setUserEmail', kind: 'user', params: { email: '*' } }] }, e).status, 'PASS');
+});
+
+test('a record satisfies one step only, and unsourced steps are ordered per SDK', () => {
+  const ev = (name, source, line) => ({ name, source, kind: 'event', params: {}, line, ts: null });
+  // One GA4 add_to_cart can't satisfy a sourced and an unsourced step both.
+  const one = [ev('add_to_cart', 'ga4', 1)];
+  const both = { id: 'b', steps: [{ event: 'add_to_cart', source: 'ga4' }, { event: 'add_to_cart' }] };
+  assert.strictEqual(funnel.verify(both, one).status, 'FAIL');
+  // An unsourced step can't take a later record and leave a sourced step the earlier one.
+  const reversed = [ev('purchase', 'ga4', 1), ev('begin_checkout', 'ga4', 2)];
+  const mixed = { id: 'm', steps: [{ event: 'begin_checkout' }, { event: 'purchase', source: 'ga4' }] };
+  assert.strictEqual(funnel.verify(mixed, reversed).status, 'FAIL');
+  // Unsourced steps in order within each SDK pass, though SDKs interleave.
+  const inter = [ev('Checkout Completed', 'webengage', 1), ev('begin_checkout', 'ga4', 2)];
+  const steps = { id: 'i', steps: [{ event: 'begin_checkout' }, { event: 'Checkout Completed' }] };
+  assert.strictEqual(funnel.verify(steps, inter).status, 'PASS');
+  // But within one SDK the order counts.
+  const same = [ev('Checkout Completed', 'webengage', 1), ev('Checkout Started', 'webengage', 2)];
+  assert.strictEqual(funnel.verify({ id: 's', steps: [{ event: 'Checkout Started' }, { event: 'Checkout Completed' }] }, same).status, 'FAIL');
+});
+
+test('once and noDuplicates count within one SDK', () => {
+  const ev = (source, line) => ({ name: 'purchase', source, kind: 'event', params: { v: 1 }, line, ts: 100 + line / 10 });
+  const log = [ev('ga4', 1), ev('webengage', 2)];
+  assert.strictEqual(funnel.verify({ id: 'o', steps: [{ event: 'purchase', once: true }] }, log).status, 'PASS');
+  assert.strictEqual(funnel.verify({ id: 'n', steps: [{ event: 'purchase' }], noDuplicates: ['purchase'] }, log).status, 'PASS');
+  const dup = log.concat([ev('ga4', 3)]);
+  assert.match(funnel.verify({ id: 'o', steps: [{ event: 'purchase', once: true }] }, dup).violations.join(), /purchase \(ga4\) fired 2 times/);
+  assert.match(funnel.verify({ id: 'n', steps: [{ event: 'purchase' }], noDuplicates: ['purchase'] }, dup).violations.join(), /sent twice at lines 1 and 3/);
+});
+
+test('browser captures named "web" count as GA4', () => {
+  const e = [{ name: 'add_to_cart', source: 'web', kind: 'event', params: {}, line: 1, ts: null }];
+  assert.strictEqual(funnel.verify({ id: 'w', steps: [{ event: 'add_to_cart', source: 'ga4' }] }, e).status, 'PASS');
 });
 
 console.log(`\n${passed} funnel test(s) passed`);

@@ -37,7 +37,8 @@ function catalog(root) {
     requireValue(f.blockedUnless === undefined || (typeof f.blockedUnless === 'string' && f.blockedUnless.trim()),
       'Funnel ' + f.id + ': blockedUnless must say what is needed');
     const journey = uat.criticalJourneys?.find(j => (j.funnel || j.id) === f.id);
-    const critical = f.critical ?? (f.priority ? f.priority === 'P1' : !!journey);
+    // P1 means key journey: it is in the critical scope whatever critical says.
+    const critical = f.priority === 'P1' || (f.critical ?? (f.priority ? false : !!journey));
     return { ...f, critical, journey: f.journey || journey?.steps || [] };
   });
 }
@@ -100,7 +101,8 @@ function platformsFor(defs, scope, platforms, failed = [], text = '') {
 }
 
 // One row per journey, platform and language. A journey can name the
-// languages it runs in full (locales, default: every batch language) and the
+// languages it runs in full (locales, default: every batch language it does
+// not walk) and the
 // languages it only walks (walk: language -> platforms), where the screens
 // are looked at for language and layout and nothing else. Rows carry the
 // journey's priority and what they wait for (blockedUnless).
@@ -112,7 +114,8 @@ function plan(t, policy, locales) {
       ...(f.priority ? { priority: f.priority } : {}),
       ...(f.blockedUnless ? { needs: f.blockedUnless } : {}),
     };
-    const full = f.locales ? locales.filter(l => f.locales.includes(l)) : locales;
+    const walked = Object.keys(f.walk || {});
+    const full = f.locales ? locales.filter(l => f.locales.includes(l)) : locales.filter(l => !walked.includes(l));
     const rows = policy.platforms.filter(platform => applies(f, platform)).flatMap(platform => full.map(locale => ({
       id: f.id, platform, locale, key: [f.id, platform, locale].join(':'), ...extra,
     })));
@@ -236,7 +239,9 @@ function record(dir, t, row, f, data, evidence, tokens = {}, capturedAt = '', ba
   t.checks = t.checks.filter(c => !Object.values(details).some(d => d.id === c.id))
     .concat(Object.values(details).filter(d => d.status !== NOT_JUDGED));
   row.details = details;
-  row.values = data.values || {};
+  // A screen walk judges the UI only: its values are not kept, so they can't
+  // be compared with a full run's.
+  row.values = row.mode === 'walk' ? {} : data.values || {};
   row.testData = testData(data.testData);
   row.path = screenPath(data.path || (data.business || {}).path);
   row.capturedAt = at || new Date().toISOString();
@@ -273,10 +278,10 @@ function compare(rows, defs) {
     for (const field of fields) {
       const [stage, name] = field.split('.');
       const value = r.values?.[stage]?.[name];
+      // Screen walks are UI only: they are never a peer, for either check.
       const peers = rows.filter(other => other.id === r.id && other.locale === r.locale && other.platform !== r.platform && other.mode !== 'walk');
       if (value == null) { if (peers.length) issues.push('Missing ' + field + ' on ' + r.key); }
-      else if (rows.some(other => other.id === r.id && other.locale === r.locale &&
-        other.platform !== r.platform && other.values?.[stage]?.[name] != null &&
+      else if (peers.some(other => other.values?.[stage]?.[name] != null &&
         other.values[stage][name] !== value)) issues.push(field + ' differs on ' + r.key);
     }
   }
