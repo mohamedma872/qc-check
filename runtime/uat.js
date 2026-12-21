@@ -166,11 +166,31 @@ function load(dir) {
   return JSON.parse(fs.readFileSync(file, 'utf8'));
 }
 
+// A temp file beside `file` with an unguessable name, created exclusively
+// ('wx'): a planted file or symlink at that path makes the write fail instead
+// of being followed.
+function writeTemp(file, text) {
+  // eslint-disable-next-line global-require
+  const tmp = `${file}.${process.pid}.${require('node:crypto').randomBytes(6).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, text, { flag: 'wx' });
+  return tmp;
+}
+
 // Write through a temp file and rename, so a reader never sees half a file.
 function writeAtomic(file, text) {
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, text);
-  fs.renameSync(tmp, file);
+  fs.renameSync(writeTemp(file, text), file);
+}
+
+// dashboard.html is derived from progress.json. save() rebuilds it; status and
+// serve rebuild it too, so a crash between the two writes heals on the next
+// command of any kind.
+function writeDashboard(dir, p) {
+  try {
+    // eslint-disable-next-line global-require
+    writeAtomic(path.join(dir, 'dashboard.html'), require('./uat-dashboard.js').render(p, { dir }));
+  } catch (err) {
+    process.stderr.write(`WARN: dashboard not rebuilt: ${err.message}\n`);
+  }
 }
 
 function save(dir, p, note) {
@@ -183,15 +203,7 @@ function save(dir, p, note) {
   p.status = allDone ? 'done' : 'running';
   const file = progressFile(dir);
   writeAtomic(file, `${JSON.stringify(p, null, 2)}\n`);
-  try {
-    // A crash between the two writes leaves an older dashboard.html; the next
-    // command, `uat.js dashboard` or `uat.js serve` (rendered from progress.json)
-    // brings it back in line.
-    // eslint-disable-next-line global-require
-    writeAtomic(path.join(dir, 'dashboard.html'), require('./uat-dashboard.js').render(p, { dir }));
-  } catch (err) {
-    process.stderr.write(`WARN: dashboard not rebuilt: ${err.message}\n`);
-  }
+  writeDashboard(dir, p);
   return p;
 }
 
@@ -509,18 +521,26 @@ function writeReport(dir, p) {
   fs.mkdirSync(jira, { recursive: true });
   // Build every file first, then swap them in with report.json last: report.json
   // is what the quality gate reads, so it never points at a newer state than the
-  // drafts and report.md beside it.
+  // drafts and report.md beside it. Callers save progress.json first, so the
+  // reports are built from the saved state and its timestamp; if this is cut
+  // short, the gate sees report.json disagree with progress.json and
+  // `uat.js report` rewrites the set.
   const files = [
     ...p.order.map(k => [path.join(jira, `${k}.md`), jiraDraft(p, p.tickets[k])]),
     [path.join(dir, 'report.md'), markdown],
     [path.join(dir, 'report.json'), `${JSON.stringify(json, null, 2)}\n`],
   ];
-  const staged = files.map(([file, text]) => {
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, text);
-    return [tmp, file];
-  });
-  for (const [tmp, file] of staged) fs.renameSync(tmp, file);
+  const staged = [];
+  try {
+    for (const [file, text] of files) staged.push([writeTemp(file, text), file]);
+    while (staged.length) {
+      const [tmp, file] = staged[0];
+      fs.renameSync(tmp, file);
+      staged.shift();
+    }
+  } finally {
+    for (const [tmp] of staged) fs.rmSync(tmp, { force: true });
+  }
   return json;
 }
 
@@ -880,7 +900,7 @@ function main(argv, deps = {}) {
 
   const dir = batchDir(args);
   if (cmd === 'serve') {
-    load(dir);
+    locked(dir, () => writeDashboard(dir, load(dir)));
     const port = Number(args.port) || 4780;
     const record = args.record === true;
     const server = createServer(dir, { record });
@@ -1053,10 +1073,10 @@ function command(cmd, args, dir, deps) {
           t.verdict = v.verdict;
           t.reasons = v.reasons;
         }
-        // A report written earlier would now disagree with progress.json (and the
-        // quality gate would reject it), so write it again with the change.
-        if (fs.existsSync(path.join(dir, 'report.json'))) writeReport(dir, p);
         save(dir, p, `${t.key} ${undo ? 'counts again' : 'set aside'}: ${ids.join(', ')}`);
+        // A report written earlier would now disagree with progress.json (and the
+        // quality gate would reject it), so write it again from the saved state.
+        if (fs.existsSync(path.join(dir, 'report.json'))) writeReport(dir, p);
         out(`OK: ${t.key} ${ids.join(', ')} ${undo ? 'count again' : 'set aside'}`);
         return 0;
       }
@@ -1136,6 +1156,7 @@ function command(cmd, args, dir, deps) {
       return 0;
     }
     case 'status': {
+      writeDashboard(dir, p);
       const c = counts(p);
       if (args.json) { out(JSON.stringify({ batch: p.batch, status: p.status, counts: c, overall: overallOf(p) }, null, 2)); return 0; }
       out(`${p.batch} (${p.status}): ${c.accepted} accepted, ${c.rejected} rejected, ${c.needsHuman} need a person, ${c.running} running, ${c.queued} queued`);
@@ -1145,7 +1166,10 @@ function command(cmd, args, dir, deps) {
         const t = p.tickets[k];
         const tally = CHECK_STATUS.map(s => `${t.checks.filter(ch => ch.status === s).length} ${s}`).join(', ');
         const missing = lc ? lc.locales.filter(l => !t.checks.some(ch => (ch.locale || lc.main) === l)) : [];
-        out(`  ${k.padEnd(12)} ${(t.verdict || t.status).padEnd(12)} ${tally}, ${t.issues.filter(i => !i.waived).length} issue(s)${t.issues.some(i => i.waived) ? ` (+${t.issues.filter(i => i.waived).length} set aside)` : ''}${missing.length ? `, no check yet in ${missing.join(', ')}` : ''}`);
+        const aside = t.issues.filter(i => i.waived).length;
+        const off = t.issues.filter(i => !i.waived && issueSkipped(t, i)).length;
+        const open = t.issues.filter(i => !i.waived && !issueSkipped(t, i));
+        out(`  ${k.padEnd(12)} ${(t.verdict || t.status).padEnd(12)} ${tally}, ${open.length} issue(s)${aside ? ` (+${aside} set aside)` : ''}${off ? ` (+${off} on skipped journeys)` : ''}${missing.length ? `, no check yet in ${missing.join(', ')}` : ''}`);
       }
       return 0;
     }
@@ -1155,8 +1179,8 @@ function command(cmd, args, dir, deps) {
         if (t.flowRequired && t.status === 'done') Object.assign(t, computeVerdict(t, { dir, needs: p.needs, languages: p.languages }));
       }
       const unfinished = p.order.filter(k => p.tickets[k].status !== 'done');
-      const json = writeReport(dir, p);
       save(dir, p, 'report written');
+      const json = writeReport(dir, p);
       out(`OK: report ${path.join(dir, 'report.md')} (overall ${json.overall})`);
       if (unfinished.length) out(`WARN: not finished: ${unfinished.join(', ')}`);
       return 0;

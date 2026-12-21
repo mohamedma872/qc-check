@@ -185,7 +185,7 @@ function summary(p, dir) {
   <h2>Set aside by the team <span class="count">${waived.length}</span></h2>
   <p class="meta">Recorded during testing, then set aside; they do not count toward the result.</p>
   <ul class="asks">${waived.map(i => `<li>${esc(i.title)}${i.where ? ` <span class="meta">${esc(i.where)}</span>` : ''}<div class="meta">Why: ${esc(i.waived.reason)}</div></li>`).join('')}</ul>` : ''}
-  ${!issues.length && !rows.length ? `<p>${waived.length ? 'No open problems; the ones above were set aside by the team.' : 'No problems were found.'}</p>` : ''}
+  ${issues.length ? '' : waived.length ? '<p>No open problems; the ones above were set aside by the team.</p>' : !rows.length ? '<p>No problems were found.</p>' : ''}
 
   <footer class="meta">Batch ${esc(p.batch)}. Every problem here was seen on a device and has a screenshot or log; the full evidence is in the QA export.</footer>
 </main></body>
