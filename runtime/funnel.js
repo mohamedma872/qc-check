@@ -77,9 +77,23 @@ function parseBundle(text) {
   return out;
 }
 
+// Android logcat cuts long lines (Firebase's verbose line often stops near
+// 240 characters), so the closing "}]" is not always there. Read what is
+// left and drop the last value, which the cut may have shortened; the event
+// is marked cut so a parameter missing from it reads as unknown, not wrong.
 function bundleOf(line) {
   const m = /Bundle\[\{(.*)\}\]/.exec(line);
-  return m ? parseBundle(m[1]) : {};
+  if (m) return { params: parseBundle(m[1]), cut: false };
+  const open = String(line).indexOf('Bundle[{');
+  if (open < 0) return { params: {}, cut: false };
+  const rest = String(line).slice(open + 'Bundle[{'.length);
+  const lastComma = rest.lastIndexOf(',');
+  return { params: lastComma < 0 ? {} : parseBundle(rest.slice(0, lastComma)), cut: true };
+}
+
+function firebaseEvent(base, name, line) {
+  const { params, cut } = bundleOf(line);
+  return { ...base, name: stripAlias(name), params, source: 'ga4', ...(cut ? { cut: true } : {}) };
 }
 
 const LOGCAT_EPOCH = /^\s*(\d{9,}\.\d+)\s/;
@@ -114,12 +128,12 @@ function parseEvents(text, { tokens = {} } = {}) {
     }
     m = /Logging event \(FE\):\s*([^,]+),/.exec(line);
     if (m) {
-      events.push({ ...base, name: stripAlias(m[1]), params: bundleOf(line), source: 'ga4' });
+      events.push(firebaseEvent(base, m[1], line));
       return;
     }
     m = /Logging event:\s*origin=[^,]*,name=([^,]+),params=/.exec(line);
     if (m && !hasFE) {
-      events.push({ ...base, name: stripAlias(m[1]), params: bundleOf(line), source: 'ga4' });
+      events.push(firebaseEvent(base, m[1], line));
       return;
     }
     m = /Adjust.*?(?:event[_ ]token)\s*[:=]\s*'?([A-Za-z0-9]{6})\b/i.exec(line);
@@ -167,6 +181,7 @@ function verify(funnel, events, { duplicateWindowSeconds = 2 } = {}) {
   }
   const steps = [];
   const violations = [];
+  const unreadable = [];
   let cursor = 0;
   for (const spec of funnel.steps) {
     let found = null;
@@ -192,6 +207,13 @@ function verify(funnel, events, { duplicateWindowSeconds = 2 } = {}) {
       cursor = found.index + 1;
     } else if (spec.optional) {
       steps.push({ event: spec.event, status: 'skipped' });
+    } else if (nearMiss && nearMiss.event.cut && nearMiss.problems.every(k => !(k in (nearMiss.event.params || {})))) {
+      // The log line was cut before these parameters: they can't be read,
+      // which is not the same as wrong. Accept the step so later steps are
+      // matched after it, and report the row as not checkable.
+      steps.push({ event: spec.event, status: 'cut', line: nearMiss.event.line, params: nearMiss.event.params, unread: nearMiss.problems });
+      unreadable.push(`${spec.event} at line ${nearMiss.event.line}: the log line is cut off before ${nearMiss.problems.join(', ')}`);
+      cursor = events.indexOf(nearMiss.event) + 1;
     } else if (nearMiss) {
       steps.push({ event: spec.event, status: 'params', line: nearMiss.event.line, params: nearMiss.event.params, wrong: nearMiss.problems });
       violations.push(`${spec.event} at line ${nearMiss.event.line} has wrong or missing ${nearMiss.problems.join(', ')}`);
@@ -220,9 +242,10 @@ function verify(funnel, events, { duplicateWindowSeconds = 2 } = {}) {
   return {
     funnel: funnel.id,
     name: funnel.name || funnel.id,
-    status: violations.length === 0 ? 'PASS' : 'FAIL',
+    status: violations.length ? 'FAIL' : unreadable.length ? 'BLOCKED' : 'PASS',
     steps,
     violations,
+    unreadable,
     eventsSeen: events.length,
   };
 }
@@ -349,7 +372,8 @@ function main(argv) {
       fs.writeFileSync(file, `${JSON.stringify(result, null, 2)}\n`);
       console.log(`  saved     ${file}`);
     }
-    console.log(`${result.status}: funnel ${funnel.id}, ${result.violations.length} problem(s), ${result.eventsSeen} events in the log`);
+    console.log(`${result.status}: funnel ${funnel.id}, ${result.violations.length} problem(s), ${result.unreadable.length} unreadable, ${result.eventsSeen} events in the log`);
+    for (const u of result.unreadable) console.log(`  can't check: ${u}`);
     return result.status === 'PASS' ? 0 : 3;
   }
   // eslint-disable-next-line global-require
