@@ -81,6 +81,24 @@ test('bundles split only at the top level', () => {
   assert.deepStrictEqual(funnel.parseBundle('a=1, b=[x, y], c={d=2}'), { a: '1', b: '[x, y]', c: '{d=2}' });
 });
 
+test('a Firebase line cut by logcat keeps the values before the cut, and what was cut is unknown, not wrong', () => {
+  const cut = (name, bundle) => `1797859159.917  1503 28768 V FA-SVC  : Logging event: origin=app,name=${name},params=Bundle[{${bundle}`;
+  const log = [
+    cut('language_change', 'language=en, ga_event_origin(_o)=app, ga_screen(_sn)=/pr'),
+    cut('begin_checkout', 'ga_event_origin(_o)=app, ga_screen_class(_sc)=MainActivity, ga_scr'),
+  ].join('\n');
+  const events = funnel.parseEvents(log);
+  assert.deepStrictEqual(events[0].params, { language: 'en', ga_event_origin: 'app' }, 'the shortened last value is dropped');
+  assert.ok(events[0].cut);
+  assert.strictEqual(funnel.verify({ id: 'l', steps: [{ event: 'language_change', params: { language: 'en' } }] }, events).status, 'PASS');
+  assert.strictEqual(funnel.verify({ id: 'l', steps: [{ event: 'language_change', params: { language: 'ar' } }] }, events).status, 'FAIL', 'a value that is there and wrong still fails');
+  const r = funnel.verify({ id: 'c', steps: [{ event: 'language_change' }, { event: 'begin_checkout', params: { currency: 'SAR' } }] }, events);
+  assert.strictEqual(r.status, 'BLOCKED');
+  assert.match(r.unreadable[0], /begin_checkout at line 2: the log line is cut off before currency/);
+  assert.strictEqual(r.violations.length, 0);
+  assert.strictEqual(funnel.verify({ id: 'm', steps: [{ event: 'begin_checkout' }, { event: 'purchase' }] }, events).status, 'FAIL', 'a step not sent still fails');
+});
+
 test('expected values: literal, any, absent, oneOf, pattern', () => {
   const m = (expected, value) => funnel.valueMatches(expected, value === undefined ? {} : { k: value }, 'k');
   assert.ok(m(10, '10'));

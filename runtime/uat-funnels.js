@@ -146,7 +146,7 @@ function record(dir, t, row, f, data, evidence, tokens = {}, capturedAt = '', ba
         if (events.length) {
           const result = verify(f, events);
           status = result.status.toLowerCase();
-          note = result.violations.join(', ');
+          note = result.violations.concat(result.unreadable || []).join(', ');
         } else note = 'No parseable events. Confirm capture.';
       }
     }
@@ -178,6 +178,8 @@ function record(dir, t, row, f, data, evidence, tokens = {}, capturedAt = '', ba
 // edited after its observation counts as blocked until it is observed again.
 function rows(t, exists, dir = '') {
   return (t.flowPlan || []).map(row => {
+    // A row a person chose to leave out of this run: no result, no verdict.
+    if (row.skipped) return { ticket: t.key, ...row, business: 'skipped', analytics: 'skipped', ui: 'skipped', verdict: 'SKIPPED' };
     const statuses = axes.map(a => {
       const c = row.details?.[a];
       if (!c || !exists(c.evidence)) return 'blocked';

@@ -196,7 +196,15 @@ node qc/uat.js issue ABC-101 --title "<what is wrong>" --category funnel --sever
   --expected "<expected>" --actual "<actual>" --check F1 --evidence events/funnel-ABC-101-checkout.json
 node qc/uat.js need ABC-102 --note "Sandbox 3DS card needed for the payment criterion"
 node qc/uat.js need --resolve 1 --note "<what the person said>"
+node qc/uat.js skip LOCAL_FLOW --journey sign-up --reason "<why the team left it out>"
 ```
+
+In a journey run, tie an issue to its row with `--row <journey:platform:locale>`.
+`skip` leaves rows out only when a person decides so (for example, no test OTP
+on dev); `--platform` and `--locale` narrow it and `--undo` puts the rows back.
+Skipped rows, their checks and their issues stay on record, show as Skipped on
+the dashboard and in the report, and do not count toward the verdict. Never
+skip a row only because it failed.
 
 Categories: functional, funnel, journey, race-condition, compatibility, ui,
 performance, crash, backend, data, accessibility. Severity: critical, major,

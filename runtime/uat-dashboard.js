@@ -5,23 +5,26 @@
 // it per request so an open tab follows the run. Nothing here reaches the
 // network: images and links point to evidence files in the batch folder.
 //
-// Screens, top to bottom:
-//   run setup        the prerequisites checklist; the run is held while a
-//                    required item is missing
-//   header strip     batch, environment, overall state, last update
-//   counters         Accepted, Rejected, Needs a person, Running, Queued
-//   needs a person   what only a person can unblock
-//   now running      the current step and its latest screenshot
-//   summary          everything report.md says up front: overall, totals,
-//                    times, and links to report.md, report.json, Jira drafts
-//   tickets          one row per ticket with progress, verdict and why
-//   issues           grouped by category, each with its evidence
-//   screenshots      every image and recording in the run, grouped by
-//                    ticket and labelled with the check or issue it proves;
-//                    a click opens it full size
-//   ticket details   criteria, checks, issues, evidence and the draft Jira
-//                    comment per ticket
-//   not counted      issues whose evidence is gone
+// It is written for anyone on the team, not only QA, so it speaks in plain
+// words: "Passed", "Problem", "Couldn't check", "Works", "Looks right",
+// "Tracking", "iPhone · Arabic". Ids, file names and internal states live in
+// one collapsed "Technical details" section at the bottom.
+//
+// Top to bottom:
+//   before testing    only while a required setup item is missing
+//   status            one sentence and a progress bar, then the counters
+//   needs a decision  what only a person can unblock
+//   testing now       the current step and its latest screenshot
+//   journeys          a grid: each journey by phone and language; a click
+//                     opens what was checked and its screenshots
+//   problems found    one card per issue: how serious, where, expected and
+//                     actual, screenshots
+//   tickets           for ticket batches: result and why, per ticket
+//   languages         for ticket batches with more than one language
+//   security          MobSF results, when a scan ran
+//   all screenshots   collapsed: every capture, grouped
+//   technical details collapsed: setup checklist, ids, checks, files,
+//                     draft Jira comments, recent activity
 
 const fs = require('fs');
 const path = require('path');
@@ -43,43 +46,81 @@ const VIDEO = /\.(mp4|webm)$/i;
 const SHOT_DIRS = ['screenshots', 'recordings'];
 const MAX_UNLINKED = 300;
 
-const VERDICT_STYLE = {
-  ACCEPT: { cls: 'ok', icon: '✓', word: 'Accepted' },
-  REJECT: { cls: 'bad', icon: '✕', word: 'Rejected' },
-  'NEEDS HUMAN': { cls: 'warn', icon: '!', word: 'Needs a person' },
+// ------------------------------------------------------------------ words
+
+const PLATFORM = { device: 'Phone', android: 'Android', ios: 'iPhone', huawei: 'Huawei', web: 'Website', 'mobile-web': 'Mobile website' };
+const AXIS = { business: 'Works', ui: 'Looks right', analytics: 'Tracking' };
+const STATUS = { pass: 'OK', fail: 'Problem', blocked: "Couldn't check", none: 'Not yet', skipped: 'Skipped' };
+const SEVERITY = { critical: 'Blocks release', major: 'Must fix', minor: 'Minor' };
+const TICKET_RESULT = {
+  ACCEPT: { cls: 'ok', word: 'Passed' },
+  REJECT: { cls: 'bad', word: 'Failed' },
+  'NEEDS HUMAN': { cls: 'warn', word: 'Needs your decision' },
 };
+const KIND = { criterion: 'Requirement', funnel: 'Tracking', journey: 'Journey', race: 'Fast taps and timing', compat: 'Upgrade and old versions', regression: 'Regression', locale: 'Language', analytics: 'Tracking', ui: 'Looks right' };
 
-function badge(t) {
-  if (t.status === 'queued') return '<span class="badge muted">○ Queued</span>';
-  if (t.status === 'running') return '<span class="badge run">◐ Running</span>';
-  const v = VERDICT_STYLE[t.verdict] || VERDICT_STYLE['NEEDS HUMAN'];
-  return `<span class="badge ${v.cls}">${v.icon} ${v.word}</span>`;
+let languageNames = null;
+function language(code) {
+  if (!code || code === 'default') return 'Default language';
+  try {
+    languageNames = languageNames || new Intl.DisplayNames(['en'], { type: 'language' });
+    const name = languageNames.of(code);
+    if (name && name !== code) return name;
+  } catch (_) { /* fall back to the code */ }
+  return code;
+}
+const platform = p => PLATFORM[p] || p;
+const place = (p, l) => `${platform(p)} · ${language(l)}`;
+
+function when(iso) {
+  const d = new Date(iso);
+  if (!iso || Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 }
 
-function evidenceLinks(list, dir) {
-  return (list || []).map((rel) => {
-    const there = !dir || fs.existsSync(path.join(dir, rel));
+const LOCAL = 'LOCAL_FLOW';
+const isLocal = k => k === LOCAL;
+const ticketName = t => (isLocal(t.key) ? 'Whole-app journeys' : t.key);
+
+// Internal row keys (checkout:ios:en) and check ids read as words.
+function humanize(text, names) {
+  return String(text == null ? '' : text)
+    .replace(/\b([\w-]+):(device|android|ios|huawei|web|mobile-web):([A-Za-z_-]+)\b/g,
+      (_, id, p, l) => `${names[id] || id} on ${place(p, l)}`)
+    .replace(/\bjourney:([\w-]+)/g, (_, id) => names[id] || id)
+    .replace(/\b(\w+)\.(\w+) differs on [^,]+/g, '$1 $2 is different from the other phone')
+    .replace(/\bMissing (\w+)\.(\w+) on [^,]+/g, 'Missing $1 $2')
+    .replace(/\bincomplete\b\s*$/g, 'not finished');
+}
+
+// ------------------------------------------------------------------ pieces
+
+// Thumbnails open full size in a lightbox (CSS :target, no script).
+function lightboxes() {
+  const boxes = [];
+  let n = 0;
+  const thumb = (rel, dir, caption, size = 'small') => {
     const name = esc(path.basename(rel));
-    if (!there) return `<span class="gone" title="file missing">${name} (missing)</span>`;
-    if (IMAGE.test(rel)) return `<a class="thumb" href="${href(rel)}" target="_blank" rel="noopener"><img src="${href(rel)}" alt="${name}" loading="lazy"></a>`;
-    if (VIDEO.test(rel)) return `<video class="clip" src="${href(rel)}" controls preload="metadata" title="${name}"></video>`;
-    return `<a href="${href(rel)}" target="_blank" rel="noopener">${name}</a>`;
-  }).join(' ');
+    if (dir && !fs.existsSync(path.join(dir, rel))) return `<span class="gone">File missing: ${name}</span>`;
+    if (VIDEO.test(rel)) return `<video class="clip ${size}" src="${href(rel)}" controls preload="metadata" title="${name}"></video>`;
+    if (!IMAGE.test(rel)) return `<a class="file" href="${href(rel)}" target="_blank" rel="noopener">${name}</a>`;
+    n += 1;
+    const id = `shot-${n}`;
+    boxes.push(`<div class="lightbox" id="${id}"><a class="close" href="#_" aria-label="Close">✕</a><img src="${href(rel)}" alt="${name}" loading="lazy"><p>${esc(caption || '')} <a href="${href(rel)}" target="_blank" rel="noopener">Open file</a></p></div>`);
+    return `<a class="thumb ${size}" href="#${id}" title="${esc(caption || name)}"><img src="${href(rel)}" alt="${name}" loading="lazy"></a>`;
+  };
+  return { thumb, html: () => boxes.join('') };
 }
 
-function setupSection(p) {
-  const pre = p.prereqs;
-  if (!pre) return '';
-  const started = p.order.some(k => p.tickets[k].status !== 'queued');
+function setupItems(pre) {
   const groups = [];
   for (const i of pre.items) {
     let g = groups.find(x => x.name === i.group);
     if (!g) { g = { name: i.group, items: [] }; groups.push(g); }
     g.items.push(i);
   }
-  const provided = pre.items.filter(i => i.status === 'provided').length;
-  const rows = groups.map(g => `
-      <h3>${esc(g.name)}</h3>
+  return groups.map(g => `
+      <h4>${esc(g.name)}</h4>
       <ul class="checklist">${g.items.map(i => {
         const cls = i.status === 'provided' ? 'ok' : i.status === 'missing' ? 'bad' : 'muted';
         const icon = i.status === 'provided' ? '✓' : i.status === 'missing' ? '✕' : '○';
@@ -91,18 +132,213 @@ function setupSection(p) {
           <div class="detail">${esc(i.detail)}</div></div></li>`;
       }).join('')}
       </ul>`).join('');
-  const state = pre.ready
-    ? '<p class="ready ok">✓ Ready: every required item is in. The run can start.</p>'
-    : `<p class="ready bad">✕ Not ready: ${pre.missing.length} required item(s) missing. <code>qc-check run uat</code> stays held until they are in qc.uat.json.</p>`;
-  return `
-  <details class="card setup" ${pre.ready && started ? '' : 'open'}>
-    <summary><h2>1. Run setup</h2><span class="pill">${provided} of ${pre.items.length} provided</span></summary>
-    ${state}
-    <button type="button" ${pre.ready ? '' : 'disabled aria-disabled="true"'} title="Start the batch from the terminal with qc-check run uat">${pre.ready ? 'Ready to start' : 'Start is held'}</button>
-    <div class="groups">${rows}</div>
-    <p class="meta">Checked ${esc(pre.checkedAt)}. Run <code>node qc/uat.js prereqs</code> to check again.</p>
-  </details>`;
 }
+
+// Shown at the top only while testing cannot start.
+function setupBlocker(p) {
+  const pre = p.prereqs;
+  if (!pre || pre.ready) return '';
+  const missing = pre.items.filter(i => i.status === 'missing');
+  return `
+  <section class="card blocker" id="setup"><h2>Before testing can start</h2>
+    <p>${missing.length} thing${missing.length === 1 ? '' : 's'} still needed. Testing waits until they are in place.</p>
+    <ul class="plain">${missing.map(i => `<li><strong>${esc(i.label)}</strong> <span class="meta">from ${esc(i.owner)}</span></li>`).join('')}</ul>
+    <button type="button" disabled aria-disabled="true">Waiting for setup</button>
+    <details><summary>Full setup checklist</summary>${setupItems(pre)}</details>
+  </section>`;
+}
+
+// ------------------------------------------------------------------ journeys
+
+function journeyData(p, dir) {
+  // eslint-disable-next-line global-require
+  const { matrix } = require('./uat.js');
+  const out = [];
+  for (const k of p.order) {
+    const t = p.tickets[k];
+    if (!t.flowPlan || !t.flowPlan.length) continue;
+    const defs = t.flowDefs || [];
+    for (const r of matrix(t, dir)) {
+      r.state = r.skipped ? 'skipped' : !r.details ? 'none' : r.verdict === 'ACCEPT' ? 'pass' : r.verdict === 'REJECT' ? 'fail' : 'blocked';
+      r.ticket = t;
+      r.def = defs.find(f => f.id === r.id) || { id: r.id };
+      out.push(r);
+    }
+  }
+  return out;
+}
+
+function journeyNames(p) {
+  const names = {};
+  for (const k of p.order) for (const f of p.tickets[k].flowDefs || []) names[f.id] = f.name || f.id;
+  return names;
+}
+
+function rowId(r) {
+  return `${r.ticket.key}-${r.key}`.replace(/[^A-Za-z0-9_-]/g, '-');
+}
+
+function journeysSection(rows, box, dir) {
+  if (!rows.length) return '';
+  const columns = [];
+  for (const r of rows) if (!columns.some(c => c.platform === r.platform && c.locale === r.locale)) columns.push({ platform: r.platform, locale: r.locale });
+  const journeys = [];
+  for (const r of rows) if (!journeys.some(j => j.id === r.id && j.ticket === r.ticket.key)) journeys.push({ id: r.id, ticket: r.ticket.key, def: r.def });
+  const multi = new Set(rows.map(r => r.ticket.key)).size > 1;
+  const cell = (r) => {
+    if (!r) return '<td class="na" title="Not part of this test">–</td>';
+    if (r.state === 'skipped') return `<td><a class="chip skipped" href="#row-${esc(rowId(r))}" title="${esc(r.skipped.reason)}">Skipped</a></td>`;
+    const weak = r.state === 'none' ? '' : Object.keys(AXIS).filter(a => r[a] !== 'pass').map(a => `${AXIS[a]}: ${STATUS[r[a]] || r[a]}`).join(', ');
+    return `<td><a class="chip ${r.state}" href="#row-${esc(rowId(r))}" title="${esc(place(r.platform, r.locale))}">${STATUS[r.state]}</a>${weak ? `<div class="why">${esc(weak)}</div>` : ''}</td>`;
+  };
+  const grid = journeys.map(j => `
+      <tr><th scope="row">${esc(j.def.name || j.id)}${j.def.critical ? ' <span class="tag">Key journey</span>' : ''}${multi ? `<div class="meta">${esc(isLocal(j.ticket) ? 'Whole app' : j.ticket)}</div>` : ''}</th>
+        ${columns.map(c => cell(rows.find(r => r.id === j.id && r.ticket.key === j.ticket && r.platform === c.platform && r.locale === c.locale))).join('')}</tr>`).join('');
+  const details = journeys.map((j) => {
+    const list = rows.filter(r => r.id === j.id && r.ticket.key === j.ticket);
+    const counted = list.filter(r => r.state !== 'skipped');
+    const worst = !counted.length ? 'skipped' : counted.some(r => r.state === 'fail') ? 'fail' : counted.some(r => r.state === 'blocked') ? 'blocked' : counted.every(r => r.state === 'pass') ? 'pass' : 'none';
+    const steps = (j.def.journey || []).length ? `<ol class="steps">${j.def.journey.map(s => `<li>${esc(typeof s === 'string' ? s : JSON.stringify(s))}</li>`).join('')}</ol>` : '';
+    return `
+    <details class="journey">
+      <summary><span class="chip ${worst}">${STATUS[worst]}</span> <strong>${esc(j.def.name || j.id)}</strong></summary>
+      ${steps ? `<p class="meta">What the tester does:</p>${steps}` : ''}
+      ${list.map(r => `
+      <div class="place" id="row-${esc(rowId(r))}">
+        <h4><span class="chip ${r.state}">${STATUS[r.state]}</span> ${esc(place(r.platform, r.locale))}</h4>
+        ${r.state === 'skipped' ? `<p class="meta">Skipped on purpose: ${esc(r.skipped.reason)}</p>` : r.state === 'none' ? '<p class="meta">Not tested yet.</p>' : `
+        <dl class="aspects">${Object.keys(AXIS).map((a) => {
+          const d = r.details[a] || {};
+          const note = [d.note, a === 'business' ? (r.differences || []).join(', ') : ''].filter(Boolean).join(', ');
+          return `<dt><span class="chip ${r[a]}">${STATUS[r[a]] || r[a]}</span><strong>${AXIS[a]}</strong></dt>
+            <dd>${note ? `<p>${esc(humanize(note, {}))}</p>` : ''}<div class="evidence">${(d.evidence || []).map(rel => box.thumb(rel, dir, `${j.def.name || j.id} · ${place(r.platform, r.locale)} · ${AXIS[a]}`)).join(' ')}</div></dd>`;
+        }).join('')}</dl>`}
+      </div>`).join('')}
+    </details>`;
+  }).join('');
+  return `
+  <section class="card" id="journeys"><h2>Journeys</h2>
+    <p class="meta">Each journey is tested on every phone and language. Click a result to see what was checked and the screenshots.</p>
+    <div class="scroll"><table class="grid"><thead><tr><th>Journey</th>${columns.map(c => `<th>${esc(platform(c.platform))}<div class="meta">${esc(language(c.locale))}</div></th>`).join('')}</tr></thead>
+    <tbody>${grid}</tbody></table></div>
+    <ul class="legend">
+      <li><span class="chip pass">OK</span> works, looks right and tracking is correct</li>
+      <li><span class="chip fail">Problem</span> something is wrong</li>
+      <li><span class="chip blocked">Couldn't check</span> a step could not be tested</li>
+      ${rows.some(r => r.state === 'skipped') ? '<li><span class="chip skipped">Skipped</span> left out of this run on purpose</li>' : ''}
+      <li><span class="chip none">Not yet</span> not tested yet</li>
+    </ul>
+    <h3>What was checked</h3>
+    ${details}
+  </section>`;
+}
+
+// ------------------------------------------------------------------ problems
+
+function problemsSection(p, dir, CATEGORIES, box, names, issueSkipped) {
+  const live = [];
+  const dropped = [];
+  let skipped = 0;
+  for (const k of p.order) {
+    for (const i of p.tickets[k].issues) {
+      if (issueSkipped(p.tickets[k], i)) { skipped += 1; continue; }
+      const ok = !dir || ((i.evidence || []).length && i.evidence.every(rel => fs.existsSync(path.join(dir, rel))));
+      (ok ? live : dropped).push({ ...i, ticket: k });
+    }
+  }
+  const rank = { critical: 0, major: 1, minor: 2 };
+  live.sort((a, b) => rank[a.severity] - rank[b.severity]);
+  const cards = live.map(i => `
+      <article class="problem ${esc(i.severity)}">
+        <header><span class="sev ${esc(i.severity)}">${esc(SEVERITY[i.severity] || i.severity)}</span> <strong>${esc(humanize(i.title, names))}</strong></header>
+        <div class="meta">${esc(CATEGORIES[i.category] || i.category)}${isLocal(i.ticket) ? '' : ` · ${esc(i.ticket)}`}</div>
+        ${i.expected ? `<p><span class="label">Expected</span> ${esc(i.expected)}</p>` : ''}
+        ${i.actual ? `<p><span class="label">What happened</span> ${esc(i.actual)}</p>` : ''}
+        <div class="evidence">${(i.evidence || []).map(rel => box.thumb(rel, dir, i.title, 'medium')).join(' ')}</div>
+      </article>`).join('');
+  const gone = dropped.length
+    ? `<details><summary class="meta">${dropped.length} more not counted: their screenshots are missing</summary><ul class="plain">${dropped.map(i => `<li>${esc(humanize(i.title, names))}</li>`).join('')}</ul></details>`
+    : '';
+  return `
+  <section class="card" id="issues"><h2>Problems found <span class="pill">${live.length}</span></h2>
+    ${live.length ? `<div class="problems">${cards}</div>` : '<p class="meta">No problems found so far. Every problem listed here comes with a screenshot or log that shows it.</p>'}${gone}
+    ${skipped ? `<p class="meta">${skipped} more found on skipped journeys are not counted.</p>` : ''}</section>`;
+}
+
+// ------------------------------------------------------------------ tickets
+
+function ticketResult(t) {
+  if (t.status === 'queued') return '<span class="chip none">Not started</span>';
+  if (t.status === 'running') return '<span class="chip run">Testing</span>';
+  const v = TICKET_RESULT[t.verdict] || TICKET_RESULT['NEEDS HUMAN'];
+  return `<span class="chip ${v.cls}">${v.word}</span>`;
+}
+
+// Reasons in words; per-row check failures are already in the journey grid.
+function reasons(t, names) {
+  return (t.reasons || []).filter(r => !/^flow:/.test(r)).map(r => humanize(r, names));
+}
+
+function ticketsSection(p, names) {
+  const real = p.order.filter(k => !isLocal(k));
+  if (!real.length) return '';
+  const rows = real.map((k) => {
+    const t = p.tickets[k];
+    const why = reasons(t, names);
+    return `
+      <tr><td><a href="#t-${esc(k)}">${esc(k)}</a></td><td>${esc(t.title)}</td><td>${ticketResult(t)}</td>
+        <td class="why">${why.length ? `<ul>${why.map(r => `<li>${esc(r)}</li>`).join('')}</ul>` : `<span class="meta">${t.status === 'done' ? '' : 'Not finished'}</span>`}</td></tr>`;
+  }).join('');
+  return `
+  <section class="card" id="tickets"><h2>Tickets</h2>
+    <table><thead><tr><th>Ticket</th><th>What it is</th><th>Result</th><th>Why</th></tr></thead><tbody>${rows}</tbody></table></section>`;
+}
+
+function languagesSection(p) {
+  if (!p.order.some(k => !isLocal(k))) return '';
+  // eslint-disable-next-line global-require
+  const { languageCoverage } = require('./uat.js');
+  const lc = languageCoverage(p);
+  if (!lc) return '';
+  const head = lc.locales.map(l => `<th>${esc(language(l))}${lc.rtl.includes(l) ? ' <span class="meta">right to left</span>' : ''}</th>`).join('');
+  const rows = lc.rows.filter(r => !isLocal(r.key)).map(r => `<tr><td><a href="#t-${esc(r.key)}">${esc(r.key)}</a></td>${lc.locales.map((l) => {
+    const c = r.cells[l];
+    const state = c.fail ? 'fail' : c.blocked ? 'blocked' : c.pass ? 'pass' : 'none';
+    return `<td><span class="chip ${state}">${STATUS[state]}</span></td>`;
+  }).join('')}<td>${r.issues || '–'}</td></tr>`).join('');
+  return `
+  <section class="card" id="languages"><h2>Languages</h2>
+    <p class="meta">Each ticket is checked in every language the app ships.</p>
+    <table><thead><tr><th>Ticket</th>${head}<th>Language problems</th></tr></thead><tbody>${rows}</tbody></table></section>`;
+}
+
+function securitySection(p, dir, box) {
+  const sum = p.security;
+  if (!sum || (!(sum.results || []).length && !(sum.errors || []).length)) return '';
+  // eslint-disable-next-line global-require
+  const { byOwasp } = require('./uat-security.js');
+  const live = (sum.results || []).filter(r => !dir || ((r.evidence || []).length && fs.existsSync(path.join(dir, r.evidence[0]))));
+  const rows = live.map(r => {
+    const app = [r.app && r.app.name, r.app && r.app.version && `version ${r.app.version}`, r.app && r.app.build && `build ${r.app.build}`].filter(Boolean).join(', ');
+    return `<tr><td>${esc(platform(r.platform))}</td><td>${esc(r.file)}<div class="meta">${esc(app)}</div></td><td><strong>${r.score == null ? '?' : esc(r.score)}</strong> / 100</td><td><span class="sev high">${r.counts.high} serious</span> <span class="sev warning">${r.counts.warning} to review</span></td><td class="evidence">${(r.evidence || []).map(rel => box.thumb(rel, dir, 'MobSF report')).join(' ')}</td></tr>`;
+  }).join('');
+  const failed = (sum.errors || []).map(e => `<li><strong>${esc(platform(e.platform))}</strong> ${esc(e.file)}: ${esc(e.error)}</li>`).join('');
+  const groups = byOwasp(live).map(g => `
+      <h4>${esc(g.label)} <span class="pill">${g.findings.length}</span></h4>
+      <ul class="plain">${g.findings.map(f => `
+        <li><span class="sev ${esc(f.severity)}">${f.severity === 'high' ? 'Serious' : f.severity === 'warning' ? 'Review' : esc(f.severity)}</span>
+          <strong>${esc(platform(f.platform))}</strong> ${esc(f.title)}
+          <div class="meta">${esc(f.section)}${f.mapped ? ' · OWASP mapped from the section' : ''}${f.masvs ? ` · ${esc(f.masvs)}` : ''}${f.cwe ? ` · ${esc(f.cwe)}` : ''}</div></li>`).join('')}
+      </ul>`).join('');
+  return `
+  <details class="card" id="security"><summary><h2>Security scan</h2><span class="pill">${live.reduce((a, r) => a + r.counts.high, 0)} serious</span></summary>
+    <p class="meta">An automatic scan of the app files (MobSF), ${esc(when(sum.checkedAt))}, grouped by ${esc(sum.owaspList || 'OWASP Mobile Top 10')}. It does not change the test results.</p>
+    ${rows ? `<table><thead><tr><th>Platform</th><th>File</th><th>Score</th><th>Findings</th><th>Report</th></tr></thead><tbody>${rows}</tbody></table>` : ''}
+    ${failed ? `<h4>Not scanned</h4><ul class="plain">${failed}</ul>` : ''}
+    ${groups || (rows ? '<p class="meta">No serious findings.</p>' : '')}</details>`;
+}
+
+// ------------------------------------------------------------------ screenshots
 
 // Every image and recording the run holds: first the ones a check, an issue or
 // the live step points to, labelled with what they prove, then any other file
@@ -119,8 +355,8 @@ function collectShots(p, dir) {
   };
   for (const k of p.order) {
     const t = p.tickets[k];
-    for (const c of t.checks) for (const rel of c.evidence || []) add(rel, k, `${c.id} ${c.title || c.criterion || ''}`.trim(), c.status);
-    for (const i of t.issues) for (const rel of i.evidence || []) add(rel, k, `${i.id} ${i.title}`, i.severity);
+    for (const c of t.checks) for (const rel of c.evidence || []) add(rel, k, c.title || c.criterion || c.id, c.status);
+    for (const i of t.issues) for (const rel of i.evidence || []) add(rel, k, i.title, i.severity);
   }
   if (p.now && p.now.screenshot) add(p.now.screenshot, p.now.ticket, `Now: ${p.now.text}`, 'running');
   if (dir) {
@@ -133,178 +369,140 @@ function collectShots(p, dir) {
         if (seen.has(rel) || !(IMAGE.test(name) || VIDEO.test(name))) continue;
         if (extra >= MAX_UNLINKED) break;
         extra += 1;
-        add(rel, null, 'Not linked to a check or issue', 'unlinked');
+        add(rel, null, 'Extra capture', 'unlinked');
       }
     }
   }
   return shots;
 }
 
-function gallerySection(p, dir) {
+function gallerySection(p, dir, box, names) {
   const shots = collectShots(p, dir);
-  const groups = [...p.order, null].map(k => ({ key: k, list: shots.filter(s => s.ticket === k) })).filter(g => g.list.length);
-  let n = 0;
-  const boxes = [];
-  const body = groups.map(g => `
-      <h3>${g.key ? esc(g.key) : 'Other captures'} <span class="pill">${g.list.length}</span></h3>
-      <div class="gallery">${g.list.map((s) => {
-        n += 1;
-        const id = `shot-${n}`;
-        const name = esc(path.basename(s.rel));
-        const caption = `<figcaption><span class="st ${esc(s.status)}">${esc(s.status)}</span> ${s.labels.map(esc).join('<br>')}<div class="meta">${name}</div></figcaption>`;
-        if (!s.there) return `<figure class="shot gone-shot"><div class="missing">File missing</div>${caption}</figure>`;
-        if (VIDEO.test(s.rel)) return `<figure class="shot"><video src="${href(s.rel)}" controls preload="metadata"></video>${caption}</figure>`;
-        boxes.push(`<div class="lightbox" id="${id}"><a class="close" href="#screenshots" aria-label="Close">✕</a><img src="${href(s.rel)}" alt="${name}"><p>${s.labels.map(esc).join(' · ')} <a href="${href(s.rel)}" target="_blank" rel="noopener">Open file</a></p></div>`);
-        return `<figure class="shot"><a href="#${id}"><img src="${href(s.rel)}" alt="${name}" loading="lazy"></a>${caption}</figure>`;
-      }).join('')}
-      </div>`).join('');
+  if (!shots.length) return '';
+  const linked = shots.filter(s => s.status !== 'unlinked');
+  const extra = shots.filter(s => s.status === 'unlinked');
+  const figure = (s) => {
+    const caption = s.status === 'unlinked' ? 'Extra capture' : s.labels.map(l => humanize(l, names)).join(' · ');
+    if (!s.there) return `<figure class="shot"><div class="missing">File missing</div><figcaption>${esc(caption)}</figcaption></figure>`;
+    return `<figure class="shot">${box.thumb(s.rel, null, caption, 'large')}<figcaption>${esc(caption)}<div class="meta">${esc(path.basename(s.rel))}</div></figcaption></figure>`;
+  };
   return `
-  <section class="card" id="screenshots"><h2>Screenshots and recordings <span class="pill">${shots.length}</span></h2>
-    <p class="meta">Every capture in this run, grouped by ticket. Click a screenshot to see it full size.</p>
-    ${shots.length ? body : '<p class="meta">No screenshots or recordings yet.</p>'}
-    ${boxes.join('')}</section>`;
+  <details class="card" id="screenshots"><summary><h2>All screenshots</h2><span class="pill">${shots.length}</span></summary>
+    <p class="meta">Screenshots that prove a result are also shown with it above. This is every capture of the run.</p>
+    ${linked.length ? `<h4>Used as proof <span class="pill">${linked.length}</span></h4><div class="gallery">${linked.map(figure).join('')}</div>` : ''}
+    ${extra.length ? `<h4>Extra captures <span class="pill">${extra.length}</span></h4><p class="meta">Taken during testing but not attached to a result.</p><div class="gallery">${extra.map(figure).join('')}</div>` : ''}
+  </details>`;
 }
 
-function reportSection(p, dir, overall, c) {
-  const files = [['report.md', 'Report (Markdown)'], ['report.json', 'Report (JSON)'], ['progress.json', 'Raw progress']]
-    .filter(([f]) => !dir || fs.existsSync(path.join(dir, f)))
-    .map(([f, label]) => `<a href="${href(f)}" target="_blank" rel="noopener">${label}</a>`);
-  const drafts = p.order.filter(k => !dir || fs.existsSync(path.join(dir, 'jira', `${k}.md`)))
-    .map(k => `<a href="${href(`jira/${k}.md`)}" target="_blank" rel="noopener">${esc(k)}</a>`);
-  const left = c.running + c.queued;
-  return `
-  <section class="card" id="summary"><h2>Summary</h2>
-    <p><span class="badge ${overall === 'PASS' ? 'ok' : overall === 'FAIL' ? 'bad' : overall === 'BLOCKED' ? 'warn' : 'run'}">Overall: ${esc(overall)}</span>
-      ${c.accepted} accepted, ${c.rejected} rejected, ${c.needsHuman} need a person${left ? `, ${left} not finished` : ''}.</p>
-    <div class="facts">
-      <div><span class="meta">Environment</span><b>${esc(p.env || '?')}</b></div>
-      <div><span class="meta">Started</span><b>${esc(p.startedAt)}</b></div>
-      <div><span class="meta">${p.status === 'done' ? 'Finished' : 'Last update'}</span><b>${esc(p.updatedAt)}</b></div>
-      <div><span class="meta">Tickets</span><b>${p.order.length}</b></div>
-    </div>
-    <p class="meta">${files.length ? `Files: ${files.join(' · ')}` : 'report.md is written when the batch finishes.'}${drafts.length ? ` · Draft Jira comments: ${drafts.join(', ')}` : ''}</p></section>`;
-}
+// ------------------------------------------------------------------ technical
 
-function issuesSection(p, dir, CATEGORIES) {
-  const live = [];
-  const dropped = [];
-  for (const k of p.order) {
-    for (const i of p.tickets[k].issues) {
-      const ok = !dir || ((i.evidence || []).length && i.evidence.every(rel => fs.existsSync(path.join(dir, rel))));
-      (ok ? live : dropped).push({ ...i, ticket: k });
-    }
-  }
-  const sev = { critical: 0, major: 1, minor: 2 };
-  const groups = {};
-  for (const i of live) (groups[i.category] = groups[i.category] || []).push(i);
-  const body = Object.keys(groups).length
-    ? Object.entries(groups).map(([cat, list]) => `
-      <h3>${esc(CATEGORIES[cat] || cat)} <span class="pill">${list.length}</span></h3>
-      <ul class="issues">${list.sort((a, b) => sev[a.severity] - sev[b.severity]).map(i => `
-        <li><span class="sev ${esc(i.severity)}">${esc(i.severity)}</span>
-          <strong>${esc(i.ticket)}</strong> <span class="meta">${esc(i.id)}</span> ${esc(i.title)}
-          ${i.expected || i.actual ? `<div class="meta">${i.expected ? `Expected: ${esc(i.expected)}` : ''}${i.expected && i.actual ? ' · ' : ''}${i.actual ? `Actual: ${esc(i.actual)}` : ''}</div>` : ''}
-          <div class="evidence">${evidenceLinks(i.evidence, dir)}</div></li>`).join('')}
-      </ul>`).join('')
-    : '<p class="meta">No issues with evidence yet.</p>';
-  const gone = dropped.length
-    ? `<h3>Not counted <span class="pill">${dropped.length}</span></h3><p class="meta">Recorded, but their evidence is no longer on disk, so they are not issues.</p><ul class="reasons">${dropped.map(i => `<li>${esc(`${i.ticket} ${i.id}: ${i.title}`)}</li>`).join('')}</ul>`
-    : '';
-  return `
-  <section class="card" id="issues"><h2>Issues by category</h2>
-    <p class="meta">No evidence, no issue: every issue here links the files that prove it.</p>${body}${gone}</section>`;
-}
-
-function languagesSection(p) {
-  // eslint-disable-next-line global-require
-  const { languageCoverage, cellText } = require('./uat.js');
-  const lc = languageCoverage(p);
-  if (!lc) return '';
-  const head = lc.locales.map(l => `<th>${esc(l)}${lc.rtl.includes(l) ? ' <span class="meta">RTL</span>' : ''}</th>`).join('');
-  const rows = lc.rows.map(r => `<tr><td><a href="#t-${esc(r.key)}">${esc(r.key)}</a></td>${lc.locales.map((l) => {
-    const c = r.cells[l];
-    const cls = c.fail ? 'fail' : c.blocked ? 'blocked' : c.pass ? 'pass' : 'none';
-    return `<td><span class="st ${cls}">${esc(cellText(c))}</span></td>`;
-  }).join('')}<td>${r.issues}</td></tr>`).join('');
-  return `
-  <section class="card" id="languages"><h2>Languages</h2>
-    <p class="meta">Every ticket is checked in each language; ${esc(lc.main)} is the main one. A ticket with no check in a language needs a person.</p>
-    <table><thead><tr><th>Ticket</th>${head}<th>Language issues</th></tr></thead><tbody>${rows}</tbody></table></section>`;
-}
-
-function securitySection(p, dir) {
-  const sum = p.security;
-  if (!sum || (!(sum.results || []).length && !(sum.errors || []).length)) return '';
-  // eslint-disable-next-line global-require
-  const { byOwasp } = require('./uat-security.js');
-  const live = (sum.results || []).filter(r => !dir || ((r.evidence || []).length && fs.existsSync(path.join(dir, r.evidence[0]))));
-  const rows = live.map(r => {
-    const app = [r.app && r.app.name, r.app && r.app.version && `version ${r.app.version}`, r.app && r.app.build && `build ${r.app.build}`].filter(Boolean).join(', ');
-    return `<tr><td>${esc(r.platform)}</td><td>${esc(r.file)}<div class="meta">${esc(app)}</div></td><td><strong>${r.score == null ? '?' : esc(r.score)}</strong>/100</td><td><span class="sev high">${r.counts.high} high</span> <span class="sev warning">${r.counts.warning} warning</span> <span class="meta">${r.counts.info} info</span></td><td class="evidence">${evidenceLinks(r.evidence, dir)}</td></tr>`;
-  }).join('');
-  const failed = (sum.errors || []).map(e => `<li><strong>${esc(e.platform)}</strong> ${esc(e.file)}: ${esc(e.error)}</li>`).join('');
-  const groups = byOwasp(live).map(g => `
-      <h3>${esc(g.label)} <span class="pill">${g.findings.length}</span></h3>
-      <ul class="issues">${g.findings.map(f => `
-        <li><span class="sev ${esc(f.severity)}">${esc(f.severity)}</span>
-          <strong>${esc(f.platform)}</strong> ${esc(f.title)}
-          <div class="meta">${esc(f.section)}${f.mapped ? ' · OWASP mapped from the section' : ''}${f.masvs ? ` · ${esc(f.masvs)}` : ''}${f.cwe ? ` · ${esc(f.cwe)}` : ''}</div></li>`).join('')}
-      </ul>`).join('');
-  return `
-  <section class="card" id="security"><h2>Security (MobSF)</h2>
-    <p class="meta">MobSF static scan of the build files, ${esc(sum.checkedAt)}. Grouped by ${esc(sum.owaspList || 'OWASP Mobile Top 10')}. It does not change the ticket verdicts.</p>
-    ${rows ? `<table><thead><tr><th>Platform</th><th>File</th><th>Score</th><th>Findings</th><th>MobSF report</th></tr></thead><tbody>${rows}</tbody></table>` : ''}
-    ${failed ? `<h4>Not scanned</h4><ul class="reasons">${failed}</ul>` : ''}
-    ${groups || (rows ? '<p class="meta">MobSF reported no high or warning findings.</p>' : '')}</section>`;
-}
-
-function ticketRow(t) {
-  const total = Math.max(t.criteria.length, 1) + t.checks.filter(c => !c.criterion).length;
-  const done = t.checks.length;
-  const pct = t.status === 'done' ? 100 : Math.min(95, Math.round((done / Math.max(total, 1)) * 100));
-  const tally = ['pass', 'fail', 'blocked'].map(s => `${t.checks.filter(c => c.status === s).length} ${s}`).join(' · ');
-  return `
-      <tr><td><a href="#t-${esc(t.key)}">${esc(t.key)}</a></td><td>${esc(t.title)}</td><td>${esc(t.app)}</td>
-        <td><div class="bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${pct}%"></span></div>
-          <div class="meta">${tally}</div></td>
-        <td>${t.issues.length}</td><td>${badge(t)}</td>
-        <td class="why">${(t.reasons || []).length ? `<ul>${t.reasons.map(r => `<li>${esc(r)}</li>`).join('')}</ul>` : '<span class="meta">Not finished</span>'}</td></tr>`;
-}
-
-function ticketDetail(p, t, dir, jiraDraft) {
+function ticketDetail(p, t, dir, jiraDraft, box) {
   const crit = t.criteria.map(cr => {
     const checks = t.checks.filter(c => c.criterion === cr.id);
     const res = checks.length ? checks.map(c => `<span class="st ${esc(c.status)}">${esc(c.id)}${c.locale ? ` [${esc(c.locale)}]` : ''} ${esc(c.status)}</span>${c.note ? `<div class="meta">${esc(c.note)}</div>` : ''}`).join(' ') : '<span class="st none">no check yet</span>';
-    return `<tr><td>${esc(cr.id)}</td><td>${esc(cr.text)}<div class="meta">from ${esc(cr.source)}</div></td><td>${res}</td><td class="evidence">${evidenceLinks(checks.flatMap(c => c.evidence || []), dir)}</td></tr>`;
+    return `<tr><td>${esc(cr.id)}</td><td>${esc(cr.text)}<div class="meta">from ${esc(cr.source)}</div></td><td>${res}</td><td class="evidence">${checks.flatMap(c => c.evidence || []).map(rel => box.thumb(rel, dir, cr.id)).join(' ')}</td></tr>`;
   }).join('');
-  const other = t.checks.filter(c => !c.criterion).map(c => `<tr><td>${esc(c.id)}</td><td>${esc(c.title)}<div class="meta">${esc(c.kind)}${c.locale ? ` · ${esc(c.locale)}` : ''}${c.note ? ` · ${esc(c.note)}` : ''}</div></td><td><span class="st ${esc(c.status)}">${esc(c.status)}</span></td><td class="evidence">${evidenceLinks(c.evidence, dir)}</td></tr>`).join('');
+  const other = t.checks.filter(c => !c.criterion).map(c => `<tr><td>${esc(c.id)}</td><td>${esc(c.title)}<div class="meta">${esc(KIND[c.kind] || c.kind)}${c.locale ? ` · ${esc(c.locale)}` : ''}${c.note ? ` · ${esc(c.note)}` : ''}</div></td><td><span class="st ${esc(c.status)}">${esc(c.status)}</span></td><td class="evidence">${(c.evidence || []).map(rel => box.thumb(rel, dir, c.id)).join(' ')}</td></tr>`).join('');
   return `
-  <details class="card" id="t-${esc(t.key)}">
-    <summary><h3>${esc(t.key)} ${esc(t.title)}</h3> ${badge(t)}</summary>
+  <details class="sub" id="t-${esc(t.key)}">
+    <summary><strong>${esc(ticketName(t))}</strong> ${esc(isLocal(t.key) ? '' : t.title)} ${ticketResult(t)}</summary>
     ${t.qaStatus ? `<p class="meta">QA sub-task: ${esc(t.qaStatus)}</p>` : ''}
-    ${(t.reasons || []).length ? `<ul class="reasons">${t.reasons.map(r => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}
-    <table><thead><tr><th>Id</th><th>Acceptance criterion or check</th><th>Result</th><th>Evidence</th></tr></thead>
+    ${(t.reasons || []).length ? `<p class="meta">Why</p><ul class="plain">${t.reasons.map(r => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}
+    <table><thead><tr><th>Id</th><th>Requirement or check</th><th>Result</th><th>Evidence</th></tr></thead>
     <tbody>${crit}${other || ''}${crit || other ? '' : '<tr><td colspan="4" class="meta">Nothing checked yet.</td></tr>'}</tbody></table>
-    ${t.issues.length ? `<h4>Issues</h4><table><thead><tr><th>Id</th><th>Issue</th><th>Severity</th><th>Evidence</th></tr></thead><tbody>${t.issues.map(i => `<tr><td>${esc(i.id)}</td><td>${esc(i.title)}<div class="meta">${esc(i.category)}${i.expected ? ` · Expected: ${esc(i.expected)}` : ''}${i.actual ? ` · Actual: ${esc(i.actual)}` : ''}</div></td><td><span class="sev ${esc(i.severity)}">${esc(i.severity)}</span></td><td class="evidence">${evidenceLinks(i.evidence, dir)}</td></tr>`).join('')}</tbody></table>` : ''}
-    ${t.status === 'done' ? `<h4>Draft Jira comment</h4><pre class="draft">${esc(jiraDraft(p, t))}</pre><p class="meta">Posted only after approval, with uat.js publish --yes.</p>` : ''}
+    ${t.issues.length ? `<h4>Issues</h4><table><thead><tr><th>Id</th><th>Issue</th><th>Severity</th></tr></thead><tbody>${t.issues.map(i => `<tr><td>${esc(i.id)}</td><td>${esc(i.title)}<div class="meta">${esc(i.category)}</div></td><td><span class="sev ${esc(i.severity)}">${esc(i.severity)}</span></td></tr>`).join('')}</tbody></table>` : ''}
+    ${t.status === 'done' && !isLocal(t.key) ? `<h4>Draft Jira comment</h4><pre class="draft">${esc(jiraDraft(p, t))}</pre><p class="meta">Posted only after approval, with uat.js publish --yes.</p>` : ''}
   </details>`;
+}
+
+function technicalSection(p, dir, jiraDraft, box, overall) {
+  const files = [['report.md', 'Report (Markdown)'], ['report.json', 'Report (JSON)'], ['progress.json', 'Progress data']]
+    .filter(([f]) => !dir || fs.existsSync(path.join(dir, f)))
+    .map(([f, label]) => `<a href="${href(f)}" target="_blank" rel="noopener">${label}</a>`);
+  const drafts = p.order.filter(k => !isLocal(k) && (!dir || fs.existsSync(path.join(dir, 'jira', `${k}.md`))))
+    .map(k => `<a href="${href(`jira/${k}.md`)}" target="_blank" rel="noopener">${esc(k)}</a>`);
+  const recent = p.log.slice(-12).reverse().map(l => `<li><span class="meta">${esc(when(l.at))}</span> ${esc(l.text)}</li>`).join('');
+  const pre = p.prereqs;
+  return `
+  <details class="card tech" id="details"><summary><h2>Technical details</h2><span class="meta">for QA and developers</span></summary>
+    <div class="facts">
+      <div><span class="meta">Batch</span><b>${esc(p.batch)}</b></div>
+      <div><span class="meta">Environment</span><b>${esc(p.env || '?')}</b></div>
+      <div><span class="meta">Result code</span><b>Overall: ${esc(overall)}</b></div>
+      <div><span class="meta">Started</span><b>${esc(when(p.startedAt))}</b></div>
+    </div>
+    <p class="meta">${files.length ? `Files: ${files.join(' · ')}` : 'report.md is written when testing finishes.'}${drafts.length ? ` · Draft Jira comments: ${drafts.join(', ')}` : ''}</p>
+    ${pre ? `<details class="sub"><summary><strong>Setup checklist</strong> <span class="pill">${pre.items.filter(i => i.status === 'provided').length} of ${pre.items.length} ready</span></summary>${setupItems(pre)}<p class="meta">Checked ${esc(when(pre.checkedAt))}. Run node qc/uat.js prereqs to check again.</p></details>` : ''}
+    ${p.order.map(k => ticketDetail(p, p.tickets[k], dir, jiraDraft, box)).join('')}
+    ${recent ? `<details class="sub"><summary><strong>Recent activity</strong></summary><ul class="plain">${recent}</ul></details>` : ''}
+  </details>`;
+}
+
+// ------------------------------------------------------------------ page
+
+function statusOf(p, overall, c, rows, open) {
+  const counted = rows.filter(r => r.state !== 'skipped');
+  const done = counted.filter(r => r.state !== 'none').length;
+  const total = counted.length;
+  const tickets = p.order.filter(k => !isLocal(k)).length;
+  if (p.status === 'done') {
+    if (overall === 'PASS') return { cls: 'ok', title: 'Passed', text: total ? 'Every journey works on every phone and language.' : 'Every ticket passed its checks.' };
+    if (overall === 'FAIL') return { cls: 'bad', title: 'Not accepted', text: 'Problems were found. See "Problems found" below.' };
+    return { cls: 'warn', title: 'Waiting on you', text: `${open || 'Some'} thing${open === 1 ? '' : 's'} need${open === 1 ? 's' : ''} a decision before this can be accepted.` };
+  }
+  const pct = total ? Math.round((done / total) * 100) : null;
+  const what = total ? `${done} of ${total} checks done` : `${c.accepted + c.rejected + c.needsHuman} of ${tickets || p.order.length} tickets done`;
+  return { cls: 'run', title: 'Testing in progress', text: what, pct };
+}
+
+function counters(c, rows) {
+  if (rows.length) {
+    const n = s => rows.filter(r => r.state === s).length;
+    const list = [['ok', n('pass'), 'Passed'], ['bad', n('fail'), 'Problems'], ['warn', n('blocked'), "Couldn't check"], ['muted', n('none'), 'Not yet']];
+    return n('skipped') ? list.concat([['muted', n('skipped'), 'Skipped']]) : list;
+  }
+  return [['ok', c.accepted, 'Passed'], ['bad', c.rejected, 'Failed'], ['warn', c.needsHuman, 'Needs your decision'], ['run', c.running, 'Testing'], ['muted', c.queued, 'Not started']];
 }
 
 function render(p, { dir = null, live = false, record = false } = {}) {
   // eslint-disable-next-line global-require
-  const { counts, overallOf, CATEGORIES, jiraDraft } = require('./uat.js');
+  const { counts, overallOf, CATEGORIES, jiraDraft, issueSkipped } = require('./uat.js');
   const c = counts(p);
   const overall = p.status === 'done' ? overallOf(p) : 'IN PROGRESS';
   const open = p.needs.map((n, i) => ({ ...n, n: i + 1 })).filter(n => !n.resolved);
-  const now = p.now && p.status !== 'done' ? `
-  <section class="card now"><h2>Now running</h2>
-    <p><strong>${esc(p.now.ticket)}</strong> ${esc(p.now.text)} <span class="meta">since ${esc(p.now.at)}</span></p>
-    ${p.now.screenshot ? `<div class="evidence">${evidenceLinks([p.now.screenshot], dir)}</div>` : ''}</section>` : '';
+  const box = lightboxes();
+  const names = journeyNames(p);
+  const rows = journeyData(p, dir);
+  const status = statusOf(p, overall, c, rows, open.length);
+  const app = p.order.map(k => p.tickets[k].app).find(Boolean) || '';
+  const tickets = p.order.filter(k => !isLocal(k));
+  const subject = tickets.length ? `${tickets.length} ticket${tickets.length === 1 ? '' : 's'}${rows.length ? ' and their journeys' : ''}` : 'Whole-app journeys';
   const needs = open.length ? `
-  <section class="card needs"><h2>Needs a person <span class="pill">${open.length}</span></h2>
-    <ul>${open.map(n => `<li><strong>${esc(n.ticket)}</strong> ${esc(n.note)} <span class="meta">#${n.n}, since ${esc(n.at)}</span></li>`).join('')}</ul></section>` : '';
-  const recent = p.log.slice(-8).reverse().map(l => `<li><span class="meta">${esc(l.at.slice(11, 19))}</span> ${esc(l.text)}</li>`).join('');
-  const refresh = p.status === 'done' ? '' : `<meta http-equiv="refresh" content="${live ? 5 : 15}">`;
+  <section class="card needs" id="needs"><h2>Needs your decision <span class="pill">${open.length}</span></h2>
+    <p class="meta">Testing cannot go further on these without an answer from someone on the team.</p>
+    <ul class="asks">${open.map(n => `<li><p>${esc(humanize(n.note, names))}</p><div class="meta">${isLocal(n.ticket) ? '' : `${esc(n.ticket)} · `}Waiting since ${esc(when(n.at))}</div></li>`).join('')}</ul></section>` : '';
+  const now = p.now && p.status !== 'done' ? `
+  <section class="card now"><h2>Testing now</h2>
+    <p>${esc(humanize(p.now.text, names))} <span class="meta">since ${esc(when(p.now.at))}</span></p>
+    ${p.now.screenshot ? `<div class="evidence">${box.thumb(p.now.screenshot, dir, p.now.text, 'medium')}</div>` : ''}</section>` : '';
+  const refresh = p.status === 'done' ? '' : `<meta http-equiv="refresh" content="${live ? 10 : 30}">`;
+  const body = [
+    setupBlocker(p),
+    `<section class="status ${status.cls}" id="summary">
+      <div><h2>${esc(status.title)}</h2><p>${esc(status.text)}</p>
+      ${status.pct != null ? `<div class="bar" role="progressbar" aria-valuenow="${status.pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${status.pct}%"></span></div>` : ''}</div>
+      <div class="counters" aria-label="Totals">${counters(c, rows).map(([cls, v, label]) => `<div class="counter ${cls}"><b>${v}</b>${esc(label)}</div>`).join('')}</div>
+    </section>`,
+    needs,
+    now,
+    journeysSection(rows, box, dir),
+    problemsSection(p, dir, CATEGORIES, box, names, issueSkipped),
+    ticketsSection(p, names),
+    languagesSection(p),
+    securitySection(p, dir, box),
+    gallerySection(p, dir, box, names),
+    technicalSection(p, dir, jiraDraft, box, overall),
+  ].join('');
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -312,108 +510,128 @@ function render(p, { dir = null, live = false, record = false } = {}) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 ${refresh}
-<title>UAT ${esc(p.batch)}</title>
+<title>${esc(app ? `${app} acceptance test` : 'Acceptance test')} · ${esc(p.batch)}</title>
 <style>
-  :root { --bg:#f6f7f9; --card:#fff; --text:#1b1f24; --muted:#5b6470; --line:#dfe3e8; --ok:#1a7f37; --bad:#c0392b; --warn:#b26a00; --run:#2563eb; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#0f1216; --card:#171b21; --text:#e6e9ee; --muted:#9aa4b2; --line:#2a3039; --ok:#4cc26a; --bad:#ff6b5e; --warn:#f0a63a; --run:#6aa0ff; } }
-  * { box-sizing: border-box; }
-  body { margin:0; font:14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
-  main { max-width:1180px; margin:0 auto; padding:16px; }
-  header.strip { display:flex; flex-wrap:wrap; gap:8px 20px; align-items:baseline; margin-bottom:12px; }
-  header.strip h1 { font-size:20px; margin:0; }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin:12px 0; }
-  .card h2 { font-size:16px; margin:0 0 8px; display:inline; }
-  .card h3 { font-size:14px; margin:12px 0 6px; display:inline-block; }
-  summary { cursor:pointer; list-style:none; display:flex; gap:10px; align-items:center; }
-  summary::-webkit-details-marker { display:none; }
-  .meta { color:var(--muted); font-size:12px; }
-  .pill { background:var(--line); border-radius:999px; padding:1px 8px; font-size:12px; }
-  .counters { display:grid; grid-template-columns:repeat(5, minmax(0,1fr)); gap:10px; }
-  .counter { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
-  .counter b { display:block; font-size:26px; }
-  .counter.ok b { color:var(--ok); } .counter.bad b { color:var(--bad); } .counter.warn b { color:var(--warn); } .counter.run b { color:var(--run); }
-  .badge { white-space:nowrap; font-weight:600; font-size:12px; }
-  .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); } .run { color:var(--run); } .muted { color:var(--muted); }
-  table { width:100%; border-collapse:collapse; margin-top:8px; }
-  th, td { text-align:left; padding:6px 8px; border-top:1px solid var(--line); vertical-align:top; }
-  th { font-size:12px; color:var(--muted); font-weight:600; }
-  .bar { height:6px; background:var(--line); border-radius:3px; overflow:hidden; min-width:90px; }
+  :root { --bg:#f5f6f8; --card:#fff; --text:#16191d; --muted:#5d6672; --line:#e1e4e9; --ok:#17803d; --ok-bg:#e6f4ea; --bad:#c0352b; --bad-bg:#fbe9e7; --warn:#9a5b00; --warn-bg:#fdf1dc; --run:#1f5fd6; --run-bg:#e8effc; --none:#6b7380; --none-bg:#eef0f3; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0f1216; --card:#171b21; --text:#e8ebef; --muted:#9aa4b2; --line:#2a3039; --ok:#57c779; --ok-bg:#143220; --bad:#ff7b6e; --bad-bg:#3a1a17; --warn:#f0b14f; --warn-bg:#3a2a10; --run:#7aa7ff; --run-bg:#172744; --none:#9aa4b2; --none-bg:#222831; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width:1180px; margin:0 auto; padding:20px 16px 40px; }
+  header.top { display:flex; flex-wrap:wrap; gap:4px 16px; align-items:baseline; justify-content:space-between; margin-bottom:14px; }
+  header.top h1 { font-size:22px; margin:0; }
+  nav.jump { display:flex; flex-wrap:wrap; gap:6px 16px; font-size:14px; margin:0 0 6px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 18px; margin:14px 0; }
+  .card h2 { font-size:17px; margin:0 0 6px; display:inline; }
+  .card h3 { font-size:15px; margin:18px 0 6px; }
+  .card h4 { font-size:14px; margin:14px 0 6px; }
+  details > summary { cursor:pointer; list-style:none; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  details > summary::-webkit-details-marker { display:none; }
+  details > summary::before { content:'▸'; color:var(--muted); font-size:12px; }
+  details[open] > summary::before { content:'▾'; }
+  .meta { color:var(--muted); font-size:13px; }
+  .pill { background:var(--none-bg); color:var(--muted); border-radius:999px; padding:1px 9px; font-size:12px; font-weight:600; }
+  .status { display:grid; grid-template-columns:1fr auto; gap:16px; align-items:center; border-radius:12px; padding:18px 20px; margin:14px 0; border:1px solid var(--line); background:var(--card); border-left:6px solid var(--run); }
+  .status.ok { border-left-color:var(--ok); } .status.bad { border-left-color:var(--bad); } .status.warn { border-left-color:var(--warn); }
+  .status h2 { margin:0; font-size:22px; } .status p { margin:2px 0 8px; font-size:16px; }
+  .counters { display:flex; gap:10px; flex-wrap:wrap; }
+  .counter { min-width:104px; border-radius:10px; padding:8px 12px; background:var(--none-bg); font-size:13px; }
+  .counter b { display:block; font-size:24px; line-height:1.2; }
+  .counter.ok { background:var(--ok-bg); } .counter.ok b { color:var(--ok); }
+  .counter.bad { background:var(--bad-bg); } .counter.bad b { color:var(--bad); }
+  .counter.warn { background:var(--warn-bg); } .counter.warn b { color:var(--warn); }
+  .counter.run { background:var(--run-bg); } .counter.run b { color:var(--run); }
+  .bar { height:8px; background:var(--none-bg); border-radius:4px; overflow:hidden; max-width:420px; }
   .bar span { display:block; height:100%; background:var(--run); }
-  .checklist { list-style:none; padding:0; margin:0; display:grid; grid-template-columns:repeat(auto-fill, minmax(320px,1fr)); gap:6px 16px; }
-  .checklist li { display:flex; gap:8px; padding:4px 0; }
-  .checklist li .mark { font-weight:700; width:14px; }
-  .checklist li strong { color:var(--text); font-weight:500; }
-  .checklist li .detail { color:var(--muted); font-size:12px; word-break:break-word; }
-  .ready { font-weight:600; margin:10px 0; }
-  button { font:inherit; padding:6px 14px; border-radius:6px; border:1px solid var(--line); background:var(--ok); color:#fff; }
-  button[disabled] { background:var(--line); color:var(--muted); cursor:not-allowed; }
-  .issues { list-style:none; padding:0; margin:0; }
-  .issues li { padding:8px 0; border-top:1px solid var(--line); }
-  .sev { font-size:11px; text-transform:uppercase; font-weight:700; margin-right:6px; }
+  .chip { display:inline-block; white-space:nowrap; font-weight:600; font-size:13px; border-radius:999px; padding:2px 10px; text-decoration:none; }
+  .chip.skipped { background:transparent; color:var(--muted); border:1px dashed var(--line); }
+  .chip.pass, .chip.ok { background:var(--ok-bg); color:var(--ok); }
+  .chip.fail, .chip.bad { background:var(--bad-bg); color:var(--bad); }
+  .chip.blocked, .chip.warn { background:var(--warn-bg); color:var(--warn); }
+  .chip.none { background:var(--none-bg); color:var(--none); }
+  .chip.run { background:var(--run-bg); color:var(--run); }
+  .tag { font-size:11px; font-weight:600; color:var(--run); background:var(--run-bg); border-radius:4px; padding:1px 6px; margin-left:6px; white-space:nowrap; }
+  table { width:100%; border-collapse:collapse; margin-top:8px; }
+  th, td { text-align:left; padding:8px 10px; border-top:1px solid var(--line); vertical-align:top; }
+  thead th { font-size:13px; color:var(--muted); font-weight:600; border-top:0; }
+  .scroll { overflow-x:auto; }
+  table.grid th[scope=row] { font-weight:600; min-width:210px; }
+  table.grid td { min-width:128px; }
+  table.grid td.na { color:var(--muted); }
+  .why { font-size:12px; color:var(--muted); margin-top:3px; }
+  td.why ul { margin:0; padding-left:16px; font-size:13px; }
+  .legend { list-style:none; padding:0; margin:12px 0 0; font-size:13px; color:var(--muted); display:flex; flex-wrap:wrap; gap:8px 22px; }
+  .legend li { display:flex; align-items:center; gap:8px; white-space:nowrap; }
+  details.journey { border-top:1px solid var(--line); padding:10px 0; }
+  details.journey .place { margin:10px 0 4px 18px; }
+  details.journey .place h4 { margin:8px 0 6px; display:flex; gap:10px; align-items:center; }
+  details.journey .place h4 .chip { min-width:118px; text-align:center; }
+  ol.steps { margin:4px 0 8px 18px; padding-left:18px; font-size:14px; }
+  dl.aspects { display:grid; grid-template-columns:240px minmax(0,1fr); gap:10px 14px; margin:0 0 6px; }
+  dl.aspects dt { display:flex; align-items:flex-start; gap:10px; }
+  dl.aspects dt .chip { min-width:118px; text-align:center; }
+  dl.aspects dt strong { padding-top:2px; }
+  dl.aspects dd { margin:0; font-size:14px; }
+  dl.aspects dd p { margin:2px 0 6px; color:var(--muted); }
+  ul.plain { margin:6px 0; padding-left:18px; } ul.plain li { margin:3px 0; }
+  .problems { display:grid; grid-template-columns:repeat(auto-fill, minmax(340px,1fr)); gap:12px; margin-top:10px; }
+  .problem { border:1px solid var(--line); border-left:5px solid var(--warn); border-radius:10px; padding:12px 14px; }
+  .problem.critical, .problem.major { border-left-color:var(--bad); }
+  .problem p { margin:6px 0; font-size:14px; }
+  .label { display:inline-block; min-width:110px; color:var(--muted); font-size:13px; }
+  .sev { font-size:12px; font-weight:700; margin-right:6px; text-transform:uppercase; letter-spacing:.02em; }
   .sev.critical, .sev.major, .sev.high { color:var(--bad); } .sev.minor, .sev.warning { color:var(--warn); }
   .st { font-size:12px; font-weight:600; margin-right:6px; }
   .st.pass { color:var(--ok); } .st.fail { color:var(--bad); } .st.blocked, .st.none { color:var(--warn); }
   .evidence { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-top:4px; }
-  .thumb img { height:84px; border:1px solid var(--line); border-radius:4px; display:block; }
-  .gone { color:var(--bad); font-size:12px; text-decoration:line-through; }
-  .needs { border-color:var(--warn); }
-  .needs ul, .reasons { margin:6px 0 0; padding-left:18px; }
-  nav.jump { display:flex; flex-wrap:wrap; gap:6px 14px; font-size:13px; margin:-4px 0 4px; }
-  a { color:var(--run); }
-  .facts { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:10px; margin:8px 0; }
-  .facts b { display:block; font-weight:600; word-break:break-word; }
-  td.why ul { margin:0; padding-left:16px; font-size:12px; }
-  .card h4 { font-size:13px; margin:14px 0 4px; }
+  .thumb img { display:block; border:1px solid var(--line); border-radius:6px; background:#000; object-fit:contain; }
+  .thumb.small img { height:72px; } .thumb.medium img { height:140px; } .thumb.large img { width:100%; height:200px; }
+  .thumb.large { display:block; }
+  .clip.small { height:72px; } .clip.medium { height:140px; } .clip.large { width:100%; height:200px; }
+  .file { font-size:13px; }
+  .gone { color:var(--bad); font-size:12px; }
+  .needs { border-color:var(--warn); border-left:6px solid var(--warn); }
+  ul.asks { list-style:none; padding:0; margin:10px 0 0; display:grid; gap:10px; }
+  ul.asks li { border-top:1px solid var(--line); padding-top:10px; }
+  ul.asks li:first-child { border-top:0; padding-top:0; }
+  ul.asks p { margin:0 0 2px; }
+  .blocker { border-color:var(--bad); border-left:6px solid var(--bad); }
+  .gallery { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px,1fr)); gap:10px; margin:6px 0 10px; }
+  .shot { margin:0; } .shot figcaption { font-size:12px; padding:4px 2px; word-break:break-word; }
+  .shot .missing { height:200px; display:flex; align-items:center; justify-content:center; color:var(--bad); border:1px dashed var(--line); border-radius:6px; }
+  .checklist { list-style:none; padding:0; margin:0; display:grid; grid-template-columns:repeat(auto-fill, minmax(320px,1fr)); gap:6px 16px; }
+  .checklist li { display:flex; gap:8px; padding:4px 0; }
+  .checklist li .mark { font-weight:700; width:14px; }
+  .checklist li .detail { color:var(--muted); font-size:12px; word-break:break-word; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); } .muted { color:var(--muted); }
+  button { font:inherit; padding:6px 14px; border-radius:8px; border:1px solid var(--line); background:var(--ok); color:#fff; }
+  button[disabled] { background:var(--none-bg); color:var(--muted); cursor:not-allowed; }
+  .tech { background:transparent; }
+  details.sub { border-top:1px solid var(--line); padding:10px 0; }
+  .facts { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:10px; margin:10px 0; }
+  .facts b { display:block; font-weight:600; word-break:break-word; font-size:14px; }
   pre.draft { white-space:pre-wrap; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:8px 10px; font:12px/1.45 ui-monospace, Menlo, monospace; }
-  .gallery { display:grid; grid-template-columns:repeat(auto-fill, minmax(180px,1fr)); gap:12px; margin:6px 0 10px; }
-  .shot { margin:0; border:1px solid var(--line); border-radius:8px; overflow:hidden; background:var(--bg); }
-  .shot img, .shot video { width:100%; height:220px; object-fit:contain; display:block; background:#000; }
-  .shot figcaption { padding:6px 8px; font-size:12px; word-break:break-word; }
-  .shot .missing { height:220px; display:flex; align-items:center; justify-content:center; color:var(--bad); }
-  .clip { height:120px; border:1px solid var(--line); border-radius:4px; }
-  .st.running { color:var(--run); } .st.unlinked { color:var(--muted); } .st.critical, .st.major { color:var(--bad); } .st.minor { color:var(--warn); }
-  .lightbox { display:none; position:fixed; inset:0; background:rgba(0,0,0,.88); z-index:10; padding:40px 16px 16px; text-align:center; }
+  a { color:var(--run); }
+  .lightbox { display:none; position:fixed; inset:0; background:rgba(0,0,0,.9); z-index:10; padding:44px 16px 16px; text-align:center; }
   .lightbox:target { display:block; }
-  .lightbox img { max-width:100%; max-height:calc(100vh - 110px); object-fit:contain; }
-  .lightbox p { color:#eee; font-size:13px; }
-  .lightbox .close { position:absolute; top:8px; right:16px; color:#fff; font-size:22px; text-decoration:none; }
-  code { font-family:ui-monospace, Menlo, monospace; font-size:12px; }
-  @media (max-width:700px) { .counters, .facts { grid-template-columns:repeat(2, minmax(0,1fr)); } td:nth-child(3), th:nth-child(3) { display:none; } }
+  .lightbox img { max-width:100%; max-height:calc(100vh - 120px); object-fit:contain; }
+  .lightbox p { color:#eee; font-size:14px; }
+  .lightbox .close { position:absolute; top:8px; right:18px; color:#fff; font-size:24px; text-decoration:none; }
+  @media (max-width:760px) { dl.aspects { grid-template-columns:1fr; } .status { grid-template-columns:1fr; } .facts { grid-template-columns:repeat(2, minmax(0,1fr)); } .problems { grid-template-columns:1fr; } }
 </style>
 </head>
 <body><main>
-  <header class="strip">
-    <h1>UAT ${esc(p.batch)}</h1>
-    <span>Environment <strong>${esc(p.env || '?')}</strong></span>
-    <span>${p.order.length} ticket(s)</span>
-    <span class="badge ${overall === 'PASS' ? 'ok' : overall === 'FAIL' ? 'bad' : overall === 'BLOCKED' ? 'warn' : 'run'}">${esc(overall)}</span>
-    <span class="meta">Updated ${esc(p.updatedAt)}${p.status === 'done' ? '' : ' · refreshes on its own'}</span>
+  <header class="top">
+    <div><h1>${esc(app ? `${app} acceptance test` : 'Acceptance test')}</h1>
+      <div class="meta">${esc(subject)} · test server: ${esc(p.env || '?')}</div></div>
+    <div class="meta">Updated ${esc(when(p.updatedAt))}${p.status === 'done' ? ' · finished' : ' · this page refreshes by itself'}</div>
   </header>
-  <nav class="jump">${record && live ? '<a href="/record"><strong>Record a result</strong></a>' : ''}<a href="#summary">Summary</a><a href="#tickets">Tickets</a>${p.languages && (p.languages.locales || []).length > 1 ? '<a href="#languages">Languages</a>' : ''}<a href="#issues">Issues</a><a href="#screenshots">Screenshots</a>${p.security ? '<a href="#security">Security</a>' : ''}<a href="#details">Ticket details</a></nav>
-  ${setupSection(p)}
-  <section class="counters" aria-label="Totals">
-    <div class="counter ok"><b>${c.accepted}</b>✓ Accepted</div>
-    <div class="counter bad"><b>${c.rejected}</b>✕ Rejected</div>
-    <div class="counter warn"><b>${c.needsHuman}</b>! Needs a person</div>
-    <div class="counter run"><b>${c.running}</b>◐ Running</div>
-    <div class="counter"><b>${c.queued}</b>○ Queued</div>
-  </section>
-  ${reportSection(p, dir, overall, c)}
-  ${needs}
-  ${now}
-  <section class="card" id="tickets"><h2>Tickets</h2>
-    <table><thead><tr><th>Ticket</th><th>Title</th><th>App</th><th>Progress</th><th>Issues</th><th>Verdict</th><th>Why</th></tr></thead>
-    <tbody>${p.order.map(k => ticketRow(p.tickets[k])).join('')}</tbody></table></section>
-  ${languagesSection(p)}
-  ${issuesSection(p, dir, CATEGORIES)}
-  ${gallerySection(p, dir)}
-  ${securitySection(p, dir)}
-  <div id="details">${p.order.map(k => ticketDetail(p, p.tickets[k], dir, jiraDraft)).join('')}</div>
-  ${recent ? `<section class="card"><h2>Recent activity</h2><ul class="reasons">${recent}</ul></section>` : ''}
-  <p class="meta">${p.status === 'done' ? 'Batch finished. This page shows everything in report.md, which is in this folder.' : 'The verdicts are final only when each ticket is finished.'} Nothing is written to Jira from this page.</p>
+  <nav class="jump">${record && live ? '<a href="/record"><strong>Record a result</strong></a>' : ''}${rows.length ? '<a href="#journeys">Journeys</a>' : ''}<a href="#issues">Problems</a>${tickets.length ? '<a href="#tickets">Tickets</a>' : ''}${p.security ? '<a href="#security">Security</a>' : ''}<a href="#screenshots">Screenshots</a><a href="#details">Technical details</a></nav>
+  ${body}
+  <p class="meta">${p.status === 'done' ? 'Testing finished. The full report is report.md in this folder.' : 'Results are final only when testing finishes.'} Nothing is posted to Jira from this page.</p>
+  ${box.html()}
 </main></body>
 </html>
 `;
 }
 
-module.exports = { render, esc, collectShots };
+module.exports = { render, esc, collectShots, humanize, language };

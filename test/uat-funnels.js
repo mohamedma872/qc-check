@@ -152,6 +152,33 @@ try {
   assert.throws(() => cmd('publish',key,'--yes'),/cannot publish/);
   fs.unlinkSync(path.join(dir,'ios.log'));
   assert.equal(report().tickets[0].verdict,'NEEDS HUMAN');
+  // A skipped row, and the issues found on it, stop counting until put back.
+  assert.throws(() => cmd('skip',key,'--journey','checkout','--platform','ios'), /--reason/);
+  assert.throws(() => cmd('skip',key,'--journey','nope','--reason','x'), /no planned row/);
+  write('bug.json',{ok:true});
+  cmd('issue',key,'--title','checkout:ios:en: pay button dead','--category','functional','--severity','major','--evidence','bug.json');
+  cmd('issue',key,'--title','pay sheet blank','--category','ui','--severity','major','--evidence','bug.json','--row','checkout:ios:en');
+  assert.throws(() => cmd('issue',key,'--title','x','--category','ui','--severity','minor','--evidence','bug.json','--row','nope:ios:en'), /no planned row/);
+  assert.equal(report().tickets[0].verdict,'REJECT');
+  cmd('skip',key,'--journey','checkout','--platform','ios','--reason','no test OTP on dev');
+  let r = report();
+  assert.equal(r.tickets[0].verdict,'ACCEPT', JSON.stringify(r.tickets[0].reasons));
+  assert.equal(r.funnels[1].verdict,'SKIPPED');
+  assert.equal(r.skipped[0].reason,'no test OTP on dev');
+  assert.equal(r.skippedIssues.length,2);
+  assert.match(fs.readFileSync(path.join(dir,'report.md'),'utf8'), /## Skipped[\s\S]*checkout:ios:en: no test OTP on dev/);
+  const page = require('../runtime/uat-dashboard').render(JSON.parse(fs.readFileSync(path.join(dir,'progress.json'))), {dir});
+  assert.match(page, /chip skipped/);
+  assert.match(page, /2 more found on skipped journeys are not counted/);
+  assert.doesNotMatch(page.slice(page.indexOf('id="issues"'), page.indexOf('</section>', page.indexOf('id="issues"'))), /pay button dead/, 'not among the problems');
+  cmd('skip',key,'--journey','checkout','--platform','ios','--undo');
+  r = report();
+  assert.equal(r.tickets[0].verdict,'REJECT');
+  assert.equal(r.skipped.length,0);
+  const prog = JSON.parse(fs.readFileSync(path.join(dir,'progress.json')));
+  prog.tickets[key].issues = prog.tickets[key].issues.filter(i => !/pay /.test(i.title));
+  write('progress.json',prog);
+  assert.equal(report().tickets[0].verdict,'NEEDS HUMAN');
   // Two processes observing different rows at once both keep their result.
   const {spawnSync, spawn} = require('node:child_process');
   const both = ['android','ios'].map(platform => {

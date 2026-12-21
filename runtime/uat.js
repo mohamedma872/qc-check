@@ -25,8 +25,9 @@ const http = require('http');
 const flows = require('./uat-funnels');
 function matrix(t, dir) {
   const rows = flows.rows(t, files => evidenceExists(dir, files), dir);
-  const issues = flows.compare(rows.filter(r => r.business !== 'blocked'), t.flowDefs || []);
+  const issues = flows.compare(rows.filter(r => r.business !== 'blocked' && !r.skipped), t.flowDefs || []);
   for (const r of rows) {
+    if (r.skipped) { r.differences = []; continue; }
     r.differences = issues.filter(s => s.endsWith(' ' + r.key));
     if (r.differences.length) {
       r.business = r.differences.some(s => !s.startsWith('Missing ')) ? 'fail' : 'blocked';
@@ -99,7 +100,10 @@ Usage
         [--locale <code>]   the language the app was in (default: the main language)
         kinds: ${'criterion, funnel, journey, race, compat, regression, locale'}
   uat.js issue <KEY> --title <t> --category <c> --severity critical|major|minor
-        --evidence <file,file> [--check <ID>] [--expected <t>] [--actual <t>] [--steps <t>]
+        --evidence <file,file> [--check <ID>] [--row <row key>] [--expected <t>] [--actual <t>] [--steps <t>]
+  uat.js skip <KEY> --journey <id> [--platform <p>] [--locale <l>] --reason <t>
+                                          leave journey rows out of this run; they and their
+                                          issues stop counting. --undo puts them back
   uat.js need <KEY> --note <what a person must do>     |  uat.js need --resolve <n>
   uat.js now <KEY> --text <what is running> [--screenshot <file>]
   uat.js finish <KEY>                     compute and store the ticket's verdict
@@ -215,6 +219,21 @@ function evidenceExists(dir, list) {
   return Array.isArray(list) && list.length > 0 && list.every(rel => fs.existsSync(path.join(dir, rel)));
 }
 
+// Rows left out of the run with uat.js skip. Their checks and the issues tied
+// to them (issue --row, or a title that starts with the row key) stay on
+// record but count for nothing.
+function skippedKeys(t) {
+  return new Set((t.flowPlan || []).filter(r => r.skipped).map(r => r.key));
+}
+function checkSkipped(t, c, keys = skippedKeys(t)) {
+  const m = /^flow:(.+):(business|analytics|ui)$/.exec(c.id || '');
+  return !!m && keys.has(m[1]);
+}
+function issueSkipped(t, i, keys = skippedKeys(t)) {
+  if (i.row) return keys.has(i.row);
+  return [...keys].some(k => String(i.title || '').startsWith(k + ':'));
+}
+
 // ------------------------------------------------------------------ verdict
 
 // REJECT beats NEEDS HUMAN beats ACCEPT. Every reason is kept, so the report
@@ -223,18 +242,21 @@ function computeVerdict(t, { dir, needs = [], languages = null } = {}) {
   const reject = [];
   const human = [];
   if (t.flowRequired && !t.flowPlan?.length) human.push('Missing mandatory funnel plan');
+  const skipped = skippedKeys(t);
   for (const r of matrix(t, dir)) {
     if (r.verdict === 'REJECT') reject.push(r.key + ' failed ' + r.differences.join(', '));
     if (r.verdict === 'NEEDS HUMAN') human.push(r.key + ' incomplete ' + r.differences.join(', '));
   }
   const usable = c => (c.status === 'blocked' ? true : evidenceExists(dir, c.evidence));
   for (const c of t.checks) {
+    if (checkSkipped(t, c, skipped)) continue;
     if (!usable(c)) human.push(`${c.id}: its evidence is missing on disk`);
     else if (c.status === 'fail') reject.push(`${c.id} failed: ${c.title}`);
     else if (c.status === 'blocked') human.push(`${c.id} blocked: ${c.note || c.title}`);
   }
   for (const i of t.issues) {
     if (!evidenceExists(dir, i.evidence)) continue; // no evidence, no issue
+    if (issueSkipped(t, i, skipped)) continue;
     if (i.severity === 'critical' || i.severity === 'major') reject.push(`${i.id} ${i.severity}: ${i.title}`);
   }
   if (t.criteria.length === 0) human.push('no acceptance criteria were found in the ticket or its parent story');
@@ -312,9 +334,11 @@ function links(list) {
 function buildReport(dir, p) {
   const issues = [];
   const dropped = [];
+  const skippedIssues = [];
   for (const k of p.order) {
     for (const i of p.tickets[k].issues) {
-      (evidenceExists(dir, i.evidence) ? issues : dropped).push({ ...i, ticket: k });
+      if (issueSkipped(p.tickets[k], i)) skippedIssues.push({ ...i, ticket: k });
+      else (evidenceExists(dir, i.evidence) ? issues : dropped).push({ ...i, ticket: k });
     }
   }
   const order = { critical: 0, major: 1, minor: 2 };
@@ -328,10 +352,12 @@ function buildReport(dir, p) {
     overall, counts: c,
     tickets: p.order.map(k => {
       const t = p.tickets[k];
-      return { key: k, title: t.title, app: t.app, verdict: t.verdict || 'NOT FINISHED', reasons: t.reasons, criteria: t.criteria, checks: t.checks, issues: t.issues.filter(i => evidenceExists(dir, i.evidence)) };
+      return { key: k, title: t.title, app: t.app, verdict: t.verdict || 'NOT FINISHED', reasons: t.reasons, criteria: t.criteria, checks: t.checks, issues: t.issues.filter(i => evidenceExists(dir, i.evidence) && !issueSkipped(t, i)) };
     }),
     issuesByCategory: Object.fromEntries(Object.entries(groups).map(([k, v]) => [k, v])),
     droppedForNoEvidence: dropped,
+    skipped: p.order.flatMap(k => (p.tickets[k].flowPlan || []).filter(r => r.skipped).map(r => ({ ticket: k, key: r.key, ...r.skipped }))),
+    skippedIssues,
     needs: p.needs.filter(n => !n.resolved),
     security: securityOf(dir, p),
     languages: languageCoverage(p),
@@ -389,6 +415,12 @@ function buildReport(dir, p) {
       out.push('');
     }
   }
+  if (json.skipped.length) {
+    out.push('## Skipped', '', 'Left out of this run on purpose; they do not count toward the verdict:', '');
+    for (const s of json.skipped) out.push(`- ${s.ticket} ${s.key}: ${md(s.reason)}`);
+    if (skippedIssues.length) out.push('', `${skippedIssues.length} issue(s) found on skipped rows are kept in progress.json but not counted.`);
+    out.push('');
+  }
   if (dropped.length) {
     out.push('## Not counted', '', 'These were recorded, but their evidence is no longer on disk, so they are not issues:', '');
     for (const i of dropped) out.push(`- ${i.ticket} ${i.id}: ${i.title}`);
@@ -439,7 +471,7 @@ function securityMarkdown(sec) {
 function jiraDraft(p, t) {
   const lines = [`QC Agent UAT result for ${t.key}: ${t.verdict || 'not finished'}`, ''];
   for (const r of t.reasons || []) lines.push(`- ${r}`);
-  const live = t.issues;
+  const live = t.issues.filter(i => !issueSkipped(t, i));
   if (live.length) {
     lines.push('', 'Issues:');
     for (const i of live) lines.push(`- [${i.severity}] ${i.title} (${CATEGORIES[i.category] || i.category}). Evidence: ${(i.evidence || []).join(', ')}`);
@@ -958,11 +990,34 @@ function command(cmd, args, dir, deps) {
       if (!CATEGORIES[str(args.category)]) throw new Error(`--category must be one of ${Object.keys(CATEGORIES).join(', ')}`);
       if (!SEVERITIES.includes(str(args.severity))) throw new Error(`--severity must be one of ${SEVERITIES.join(', ')}`);
       if (str(args.check) && !t.checks.some(c => c.id === str(args.check))) throw new Error(`${t.key} has no check ${str(args.check)}`);
+      if (str(args.row) && !(t.flowPlan || []).some(r => r.key === str(args.row))) throw new Error(`${t.key} has no planned row ${str(args.row)}`);
       const id = `I${t.issues.length + 1}`;
       t.issues.push({ id, title: str(args.title), category: str(args.category), severity: str(args.severity), check: str(args.check) || null,
+        ...(str(args.row) ? { row: str(args.row) } : {}),
         expected: str(args.expected), actual: str(args.actual), steps: str(args.steps), evidence, at: new Date().toISOString() });
       save(dir, p, `${t.key} issue ${id} (${str(args.severity)})`);
       out(`OK: ${t.key} issue ${id} recorded with ${evidence.length} evidence file(s)`);
+      return 0;
+    }
+    case 'skip': {
+      const t = ticketOf(p, key);
+      if (!str(args.journey)) throw new Error('skip needs --journey <id>');
+      const hits = (t.flowPlan || []).filter(r => r.id === str(args.journey)
+        && (!str(args.platform) || r.platform === str(args.platform)) && (!str(args.locale) || r.locale === str(args.locale)));
+      if (!hits.length) throw new Error(`${t.key} has no planned row for ${[args.journey, args.platform, args.locale].filter(Boolean).join(' ')}`);
+      if (args.undo) {
+        for (const r of hits) delete r.skipped;
+      } else {
+        if (!str(args.reason)) throw new Error('skip needs --reason saying why the rows are left out');
+        for (const r of hits) r.skipped = { reason: str(args.reason), at: new Date().toISOString() };
+      }
+      if (t.status === 'done') {
+        const v = computeVerdict(t, { dir, needs: p.needs, languages: p.languages });
+        t.verdict = v.verdict;
+        t.reasons = v.reasons;
+      }
+      save(dir, p, `${t.key} ${args.undo ? 'put back' : 'skipped'} ${hits.map(r => r.key).join(', ')}`);
+      out(`OK: ${hits.length} row(s) ${args.undo ? 'put back' : 'skipped'}: ${hits.map(r => r.key).join(', ')}`);
       return 0;
     }
     case 'need': {
@@ -1066,7 +1121,7 @@ function command(cmd, args, dir, deps) {
 }
 
 module.exports = {
-  main, computeVerdict, buildReport, languageCoverage, cellText, jiraDraft, overallOf, counts, createServer, parseTickets, emptyProgress, newTicket,
+  main, computeVerdict, buildReport, languageCoverage, cellText, jiraDraft, overallOf, counts, createServer, parseTickets, emptyProgress, newTicket, matrix, issueSkipped,
   CATEGORIES, VERDICTS, CHECK_KINDS,
 };
 
