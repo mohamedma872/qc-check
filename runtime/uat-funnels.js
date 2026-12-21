@@ -1,8 +1,11 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { loadDefs, verify, parseEvents } = require('./funnel');
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+const NATIVE = ['device', 'android', 'ios', 'huawei'];
+const sha256 = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const axes = ['business', 'analytics', 'ui'];
 function requireValue(ok, message) { if (!ok) throw new Error(message); }
 
@@ -11,13 +14,17 @@ function catalog(root) {
   const defs = loadDefs(path.resolve(root, uat.analytics?.funnelsFile || 'qc.funnels.json'));
   return defs.map(f => {
     requireValue(/^[\w-]+$/.test(f.id), 'Use letters, digits, _ or - in funnel IDs');
+    requireValue(f.impact === undefined || (Array.isArray(f.impact) && f.impact.every(w => typeof w === 'string')),
+      'Funnel ' + f.id + ': impact must be a list of words');
+    requireValue(f.platforms === undefined || (Array.isArray(f.platforms) && f.platforms.every(x => typeof x === 'string')),
+      'Funnel ' + f.id + ': platforms must be a list of platform names');
     const journey = uat.criticalJourneys?.find(j => (j.funnel || j.id) === f.id);
     return { ...f, critical: f.critical ?? !!journey, journey: f.journey || journey?.steps || [] };
   });
 }
 
 function select(defs, scope, text, failed = []) {
-  const hits = defs.filter(f => (f.impact || []).some(word =>
+  const hits = defs.filter(f => (f.impact || []).some(word => typeof word === 'string' &&
     word.trim() && text.toLowerCase().includes(word.trim().toLowerCase())));
   let list;
   switch (scope) {
@@ -55,11 +62,26 @@ function previous(root, env, from) {
   throw new Error('No prior funnel report for this environment');
 }
 
+// A funnel without a platform list applies everywhere. `device` (any connected
+// phone) applies only when the list names a native platform, so a web-only
+// funnel never gets a device row.
+function applies(f, platform) {
+  if (!f.platforms) return true;
+  if (platform === 'device') return f.platforms.some(x => NATIVE.includes(x));
+  return f.platforms.includes(platform);
+}
+
+// Platforms that will get at least one row for this scope. Browser-only
+// batches skip native prerequisites based on this, not on the global list.
+function platformsFor(defs, scope, platforms, failed = []) {
+  const chosen = select(defs, scope, '', failed);
+  return platforms.filter(p => chosen.some(f => applies(f, p)));
+}
+
 function plan(t, policy, locales) {
   const text = [t.key, t.title, JSON.stringify(t.criteria)].join(' ');
   const defs = select(policy.defs, policy.scope, text, policy.failed);
-  return defs.flatMap(f => policy.platforms.filter(platform =>
-    !f.platforms || platform === 'device' || f.platforms.includes(platform)
+  return defs.flatMap(f => policy.platforms.filter(platform => applies(f, platform)
   ).flatMap(platform => locales.map(locale => ({
     id: f.id, platform, locale, key: [f.id, platform, locale].join(':'),
   }))));
@@ -82,19 +104,34 @@ function business(f, values) {
   return { problems, missing };
 }
 
-function record(dir, t, row, f, data, evidence, tokens = {}) {
+// When the observation was captured: its capturedAt, else the file time the
+// caller passes. An older observation never replaces a newer one.
+function record(dir, t, row, f, data, evidence, tokens = {}, capturedAt = '') {
+  const at = String(data.capturedAt || capturedAt || '');
+  requireValue(!data.capturedAt || !Number.isNaN(Date.parse(data.capturedAt)), 'capturedAt must be an ISO time');
+  if (row.capturedAt && at && Date.parse(at) < Date.parse(row.capturedAt))
+    throw new Error('Stale observation for ' + row.key + ': captured ' + at + ', the row already holds ' + row.capturedAt);
   const { problems, missing } = business(f, data.values);
+  // Evidence proves one row: a file already used by another row is refused.
+  const owner = new Map();
+  for (const other of t.flowPlan || []) {
+    if (other.key === row.key) continue;
+    for (const c of Object.values(other.details || {})) for (const e of c.evidence || []) owner.set(e, other.key);
+  }
   const details = {};
   for (const axis of axes) {
     const item = data[axis] || {};
     let status = item.status || 'blocked';
     let note = item.note || '';
     let files = evidence(item.evidence || []);
+    let hash = '';
     if (axis === 'analytics') {
       status = 'blocked';
+      files = [];
       if (item.log) {
         const [log] = evidence([item.log]);
         files = [log];
+        hash = sha256(path.join(dir, log));
         const events = parseEvents(fs.readFileSync(path.join(dir, log), 'utf8'), {tokens});
         if (events.length) {
           const result = verify(f, events);
@@ -103,6 +140,8 @@ function record(dir, t, row, f, data, evidence, tokens = {}) {
         } else note = 'No parseable events. Confirm capture.';
       }
     }
+    for (const file of files) requireValue(!owner.has(file),
+      'Evidence ' + file + ' already proves row ' + owner.get(file) + '. Capture separate evidence for ' + row.key);
     requireValue(['pass','fail','blocked'].includes(status), 'Invalid ' + axis + ' status');
     if (!files.length) status = 'blocked';
     if (axis === 'business' && status !== 'blocked') {
@@ -113,21 +152,27 @@ function record(dir, t, row, f, data, evidence, tokens = {}) {
     const id = 'flow:' + row.key + ':' + axis;
     const check = { id, title: row.key + ' ' + axis, kind: axis === 'business' ? 'journey' : axis,
       locale: row.locale, status, note, evidence: files, at: new Date().toISOString() };
+    if (hash) check.hash = hash;
     if (axis === 'business' && t.key === 'LOCAL_FLOW') check.criterion = 'journey:' + f.id;
     details[axis] = check;
   }
   t.checks = t.checks.filter(c => !Object.values(details).some(d => d.id === c.id)).concat(Object.values(details));
   row.details = details;
   row.values = data.values || {};
+  row.capturedAt = at || new Date().toISOString();
   t.status = 'running';
   t.verdict = null;
 }
 
-function rows(t, exists) {
+// The analytics log must be the file that was verified: a log appended to or
+// edited after its observation counts as blocked until it is observed again.
+function rows(t, exists, dir = '') {
   return (t.flowPlan || []).map(row => {
     const statuses = axes.map(a => {
       const c = row.details?.[a];
-      return c && exists(c.evidence) ? c.status : 'blocked';
+      if (!c || !exists(c.evidence)) return 'blocked';
+      if (c.hash && dir && sha256(path.join(dir, c.evidence[0])) !== c.hash) return 'blocked';
+      return c.status;
     });
     const [business, analytics, ui] = statuses;
     return { ticket: t.key, ...row, business, analytics, ui,
@@ -142,7 +187,8 @@ function compare(rows, defs) {
     for (const field of fields) {
       const [stage, name] = field.split('.');
       const value = r.values?.[stage]?.[name];
-      if (value == null) issues.push('Missing ' + field + ' on ' + r.key);
+      const peers = rows.filter(other => other.id === r.id && other.locale === r.locale && other.platform !== r.platform);
+      if (value == null) { if (peers.length) issues.push('Missing ' + field + ' on ' + r.key); }
       else if (rows.some(other => other.id === r.id && other.locale === r.locale &&
         other.platform !== r.platform && other.values?.[stage]?.[name] != null &&
         other.values[stage][name] !== value)) issues.push(field + ' differs on ' + r.key);
@@ -150,4 +196,4 @@ function compare(rows, defs) {
   }
   return issues;
 }
-module.exports = { catalog, select, previous, plan, business, record, rows, compare };
+module.exports = { catalog, select, previous, plan, applies, platformsFor, business, record, rows, compare };

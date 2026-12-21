@@ -214,7 +214,12 @@ qc-check run uat --funnels all --platform all
 qc-check run uat --funnels failed --fresh
 ```
 
-Generation asks your agent for qc.funnels.draft.json. Review the sources,
+Generation asks your agent for qc.funnels.draft.json. Because the sources are
+written by other people, qc-check fetches the ticket text itself and starts
+the agent without secrets in its environment, without a shell or web tools,
+and asking before any write (Claude Code: Read, Glob, Grep and Write only;
+Codex: read-only sandbox, untrusted approval). A custom agent cannot be
+restricted, so use --dry-run and paste the prompt yourself. Review the sources,
 journey expectations and event dictionary with Product and Analytics before
 copying approved entries into qc.funnels.json. Keep criticalJourneys in
 qc.uat.json aligned. With agent none or --dry-run you receive the prompt only.

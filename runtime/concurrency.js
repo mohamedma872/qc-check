@@ -45,8 +45,12 @@ function save(dir, name, data) {
 }
 // Serialises read-modify-write on the run folder across processes. The lock
 // records its owner, and one left by a process that died is taken over.
-function withLock(dir, fn, { staleMs = 120000, waitMs = 10000 } = {}) {
-  const lock = path.join(dir, 'concurrency.lock');
+// `name` picks the lock file and `what` names the guarded file in the message.
+// Re-entrant within one process, so a command that calls another holds it once.
+const held = new Set();
+function withLock(dir, fn, { staleMs = 120000, waitMs = 10000, name = 'concurrency.lock', what = 'concurrency.json' } = {}) {
+  const lock = path.join(dir, name);
+  if (held.has(lock)) return fn();
   const until = Date.now() + waitMs;
   for (;;) {
     try {
@@ -55,11 +59,12 @@ function withLock(dir, fn, { staleMs = 120000, waitMs = 10000 } = {}) {
     } catch (e) {
       if (e.code !== 'EEXIST') throw e;
       if (lockIsStale(lock, staleMs)) { fs.rmSync(lock, { force: true }); continue; }
-      if (Date.now() > until) throw Error('Another QC command is updating concurrency.json. Try again.');
+      if (Date.now() > until) throw Error(`Another QC command is updating ${what}. Try again.`);
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
     }
   }
-  try { return fn(); } finally { fs.rmSync(lock, { force: true }); }
+  held.add(lock);
+  try { return fn(); } finally { held.delete(lock); fs.rmSync(lock, { force: true }); }
 }
 function lockIsStale(lock, staleMs) {
   let owner;

@@ -292,7 +292,12 @@ section 3. Keep the ticket criteria, build checks and defect evidence rules.
 ```
 
 4. Run `node qc/uat.js observe KEY --file row.json` per row. Use pass, fail
-   or blocked with a note for business and UI. For unavailable analytics omit
+   or blocked with a note for business and UI. Each evidence file proves one
+   row: a screenshot or log already used by another row is refused. An
+   optional `capturedAt` (ISO time, else the file time) orders observations:
+   an older one never replaces a newer one. Close the capture before
+   observing; a log changed afterwards counts as blocked until observed
+   again. Parallel observes are safe: each command holds the batch lock. For unavailable analytics omit
    log and explain in analytics.note. Capture a defect for each confirmed
    failure including cross-platform differences, evidence and reproduction
    steps. Inspect all rows again after the final observation. A device log
