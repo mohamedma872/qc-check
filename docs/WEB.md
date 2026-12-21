@@ -102,7 +102,12 @@ Use Playwright selectors and at least one explicit assertion. Available actions:
   back, forward and reload take no arguments.
 - fill, press, select, label, direction and text take a selector and value.
   text also accepts a locale-to-text object. Use fillEnv with a QC_WEB_
-  environment variable name for credentials. viewport takes width and height.
+  environment variable name for credentials. fillEnv runs only when the
+  test URL's host is listed in the QC_WEB_TRUSTED_HOSTS environment
+  variable (comma-separated host names, set by the tester, never in the
+  repository) or is a local fixture; otherwise the row is blocked, so a URL
+  changed in qc.web.json cannot receive your secrets. viewport takes width
+  and height.
 - read takes a selector, stage.field and optional "integer" for whole minor
   units. Use these fields for totals and consistency rules in qc.funnels.json.
 - Set baselineSteps to zero-based screenshot indexes inside a journey for
@@ -112,8 +117,12 @@ Use Playwright selectors and at least one explicit assertion. Available actions:
   Dynamic pages may produce noisy differences.
 
 The default capture reads dataLayer pushes and gtag event arguments.
-Set capture to "ga4" for /g/collect requests using en, ep.* and epn.*
-fields instead. These capture local emission, not backend receipt.
+Fields in eventFields are read from the event and, when missing there,
+from the first ecommerce item that has them (dataLayer ecommerce.items, or
+the GA4 pr1 item: id, nm, br, ca, va, pr, qt). The runner waits up to
+drainMs (default 5000) for dataLayer events still being captured before it
+writes the log. Set capture to "ga4" for /g/collect requests using en,
+ep.* and epn.* fields instead. These capture local emission, not backend receipt.
 Missing events with no readable log block acceptance. Failed assertions,
 horizontal overflow, clipped controls, JavaScript or console errors and
 failed requests can reject a row. Inspect diagnostics for expected errors.
@@ -121,7 +130,10 @@ failed requests can reject a row. Inspect diagnostics for expected errors.
 Use approved test origins only. The runner accepts configured unprotected
 uat, staging, stag, test, dev and local environments. Navigation stays on
 the configured origin. List extra HTTPS API and asset origins in
-resourceOrigins. External payment navigations are intentionally unavailable.
+resourceOrigins; a plain HTTP origin is refused unless it is localhost.
+qc.web.json is read once per batch and saved in the batch folder, so editing
+it mid-run does not change later rows. A row blocked by a failed page or
+browser keeps its diagnostics file as evidence. External payment navigations are intentionally unavailable.
 The environment name cannot verify a deployment's identity. Keep real
 credentials, production payments and customer data out of fixtures.
 Input masking cannot cover every sensitive surface. Review mask selectors,

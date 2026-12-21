@@ -24,7 +24,7 @@ const path = require('path');
 const http = require('http');
 const flows = require('./uat-funnels');
 function matrix(t, dir) {
-  const rows = flows.rows(t, files => evidenceExists(dir, files));
+  const rows = flows.rows(t, files => evidenceExists(dir, files), dir);
   const issues = flows.compare(rows.filter(r => r.business !== 'blocked'), t.flowDefs || []);
   for (const r of rows) {
     r.differences = issues.filter(s => s.endsWith(' ' + r.key));
@@ -35,6 +35,32 @@ function matrix(t, dir) {
     }
   }
   return rows;
+}
+
+// The saved business checks follow the matrix: a cross-platform difference
+// found after a row passed on its own is written into that row's check, so the
+// dashboard, the ticket checks and the verdict agree. The row's own result is
+// kept in row.details and restored once the difference is gone.
+function syncFlowChecks(t, dir) {
+  for (const r of matrix(t, dir)) {
+    const own = r.details?.business;
+    const check = t.checks.find(c => c.id === 'flow:' + r.key + ':business');
+    if (!own || !check) continue;
+    if (r.differences?.length) {
+      check.status = r.business;
+      check.note = [own.note, ...r.differences].filter(Boolean).join(', ');
+    } else {
+      check.status = own.status;
+      check.note = own.note;
+    }
+  }
+}
+
+// Every command that changes progress.json holds this lock from load to save,
+// so two processes never overwrite each other's update.
+function locked(dir, fn) {
+  // eslint-disable-next-line global-require
+  return require('./concurrency.js').withLock(dir, fn, { name: 'progress.lock', what: 'progress.json', waitMs: 30000 });
 }
 
 const HELP = `uat.js - UAT acceptance batches: progress, verdicts, dashboard, report.
@@ -177,7 +203,9 @@ function evidencePaths(dir, value, { required }) {
     const candidates = path.isAbsolute(p) ? [p] : [path.resolve(process.cwd(), p), path.resolve(root, p)];
     const hit = candidates.find(c => fs.existsSync(c) && fs.statSync(c).isFile());
     if (!hit) throw new Error(`evidence file not found: ${p}`);
-    const rel = path.relative(root, hit);
+    // Compare real paths: a batch under a symlinked folder (macOS /var is
+    // /private/var) is still the same folder.
+    const rel = path.relative(fs.realpathSync(root), fs.realpathSync(hit));
     if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error(`evidence must be inside the batch folder ${root}: ${p}`);
     return rel.split(path.sep).join('/');
   });
@@ -523,11 +551,26 @@ function prereqs(tickets, webOnly = false) {
 
 const out = (s) => process.stdout.write(`${s}\n`);
 
+// Browser-only when every platform that gets a row is a browser. A global
+// list that mixes web and native does not count when the chosen funnels apply
+// to the web only.
+function webOnlyFlow(flow) {
+  if (!flow?.platforms?.length) return false;
+  // eslint-disable-next-line global-require
+  const { isWeb } = require('./browser');
+  let used = flow.platforms;
+  try { used = flows.platformsFor(flow.defs || [], flow.scope || 'all', flow.platforms, flow.failed || []); } catch (_) { /* fall back to the list */ }
+  return used.length > 0 && used.every(isWeb);
+}
+
 function cmdInit(args) {
   const tickets = parseTickets(args._.slice(1).join(','));
   if (!tickets.length) throw new Error('init needs the tickets: uat.js init ABC-101,ABC-102');
   const dir = batchDir(args);
+  return locked(dir, () => initLocked(args, tickets, dir));
+}
 
+function initLocked(args, tickets, dir) {
   let p;
   try { p = load(dir); } catch (_) { p = emptyProgress(path.basename(path.dirname(path.dirname(dir))), process.env.QC_ENV || path.basename(path.dirname(dir))); }
   for (const k of tickets) {
@@ -540,7 +583,7 @@ function cmdInit(args) {
     p.flow = next;
     for (const k of tickets) p.tickets[k].flowRequired = true;
   }
-  const pre = prereqs(tickets, p.flow?.platforms?.every(require("./browser").isWeb));
+  const pre = prereqs(tickets, webOnlyFlow(p.flow));
   p.prereqs = pre;
   {
     const cfg = loadCfg();
@@ -712,8 +755,14 @@ async function runBrowserRows(p, ticket, dir) {
   const root = loadCfg().repoRoot || process.cwd();
   const rows = ticket.flowPlan.filter(row => browser.isWeb(row.platform));
   if (!rows.length) throw new Error('No web rows planned');
+  // qc.web.json is read and checked once, before the first row, so every row
+  // of the batch runs the same journeys. The snapshot is kept as evidence.
+  const snapshot = {};
+  for (const platform of new Set(rows.map(r => r.platform))) snapshot[platform] = browser.settings(root, p.env, platform, p.flow.browser);
+  const config = Object.values(snapshot)[0].config;
+  fs.writeFileSync(path.join(dir, 'web-config-' + require('node:crypto').randomUUID() + '.json'), JSON.stringify(config, null, 2));
   for (const row of rows) {
-    const settings = browser.settings(root, p.env, row.platform, p.flow.browser);
+    const settings = snapshot[row.platform];
     const observation = await browser.execute(settings, dir, row);
     const file = 'observation-' + require('node:crypto').randomUUID() + '.json';
     fs.writeFileSync(path.join(dir,file), JSON.stringify(observation,null,2));
@@ -750,11 +799,15 @@ function main(argv, deps = {}) {
     });
     return null;
   }
+  if (cmd === 'browser') { const p = load(dir); return runBrowserRows(p, ticketOf(p, args._[1]), dir); }
+  return locked(dir, () => command(cmd, args, dir, deps));
+}
+
+function command(cmd, args, dir, deps) {
   const p = load(dir);
   const key = args._[1];
 
   switch (cmd) {
-    case 'browser': return runBrowserRows(p, ticketOf(p,key), dir);
     case 'plan': {
       const t = ticketOf(p, key);
       if (!p.flow) throw new Error('Start with qc-check run uat');
@@ -785,7 +838,9 @@ function main(argv, deps = {}) {
       const tokensFile = require('./uat-prereqs').readUat(root).data?.analytics?.adjustTokensFile;
       const tokens = tokensFile ? JSON.parse(fs.readFileSync(path.resolve(root, tokensFile), 'utf8')) : {};
       flows.record(dir, t, row, t.flowDefs.find(f => f.id === row.id), data, files =>
-        evidencePaths(dir, files.join(','), { required: files.length > 0 }), tokens.tokens || tokens);
+        evidencePaths(dir, files.join(','), { required: files.length > 0 }), tokens.tokens || tokens,
+        fs.statSync(path.join(dir, file)).mtime.toISOString());
+      syncFlowChecks(t, dir);
       save(dir, p, key + ' observed ' + row.key);
       out(JSON.stringify(matrix(t, dir).find(r => r.key === row.key)));
       return 0;
@@ -923,6 +978,7 @@ function main(argv, deps = {}) {
     }
     case 'finish': {
       const t = ticketOf(p, key);
+      syncFlowChecks(t, dir);
       const v = computeVerdict(t, { dir, needs: p.needs, languages: p.languages });
       t.verdict = v.verdict;
       t.reasons = v.reasons;

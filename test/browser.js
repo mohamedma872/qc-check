@@ -11,9 +11,17 @@ const cli = path.resolve(__dirname,'../bin/qc-check.js');
 const write = (file,data) => fs.writeFileSync(path.join(root,file),JSON.stringify(data));
 const server = http.createServer((req,res) => {
   if (req.url.startsWith('/g/collect')) { res.writeHead(204); res.end(); return; }
+  if (req.url.startsWith('/missing')) { res.writeHead(404); res.end('gone'); return; }
   res.setHeader('Content-Type','text/html');
+  // GA4 only: no dataLayer, so an ACCEPT proves the /g/collect capture.
+  if (req.url.startsWith('/ga4')) {
+    res.end(`<meta name="viewport" content="width=device-width, initial-scale=1">
+      <input aria-label="Search"><button onclick="document.querySelector('output').textContent='SKU';fetch('/g/collect?en=view_item&pr1=idSKU~nmThing~qt1')">Find</button>
+      <output></output><script>fetch('/g/collect?en=search')</script>`);
+    return;
+  }
   res.end(`<meta name="viewport" content="width=device-width, initial-scale=1">
-    <input aria-label="Search"><button onclick="document.querySelector('output').textContent='SKU';fetch('/g/collect?en=view_item&ep.item_id=SKU');dataLayer.push({event:'view_item',item_id:'SKU',private:'hidden'})">Find</button>
+    <input aria-label="Search"><button onclick="document.querySelector('output').textContent='SKU';fetch('/g/collect?en=view_item&ep.item_id=SKU');dataLayer.push({event:'view_item',ecommerce:{items:[{item_id:'SKU',private:'hidden'}]},private:'hidden'})">Find</button>
     <output></output><script>window.dataLayer ||= [];fetch('/g/collect?en=search');dataLayer.push({event:'search'})</script>`);
 });
 async function run() {
@@ -34,6 +42,29 @@ async function run() {
   assert.throws(()=>B.settings(root,'production','web'));
   assert.throws(()=>B.settings(root,'uat','web',{browser:'bad'}));
   assert.equal(B.settings(root,'uat','mobile-web',{device:'iphone'}).browser,'webkit');
+  // Resource origins: HTTPS, or plain HTTP on localhost only.
+  write('qc.web.json',{...config,resourceOrigins:['http://cdn.example.com']});
+  assert.throws(()=>B.settings(root,'uat','web'),/HTTPS origins/);
+  write('qc.web.json',{...config,resourceOrigins:['https://cdn.example.com','http://127.0.0.1:9']});
+  assert.deepEqual(B.settings(root,'uat','web').resourceOrigins,['https://cdn.example.com','http://127.0.0.1:9']);
+  write('qc.web.json',config);
+  // Secrets are typed only on hosts pinned outside the repository.
+  const remote = new URL('https://uat.example.com');
+  assert.equal(B.trustedHost(remote,{}),false);
+  assert.equal(B.trustedHost(remote,{QC_WEB_TRUSTED_HOSTS:'other.example.com, UAT.example.com'}),true);
+  assert.equal(B.trustedHost(new URL('http://uat.example.com'),{QC_WEB_TRUSTED_HOSTS:'uat.example.com'}),false);
+  assert.equal(B.trustedHost(new URL('http://127.0.0.1:1'),{}),true);
+  const pinned = {...B.settings(root,'uat','web'),trusted:false,
+    config:{...config,journeys:{search:{steps:[['fillEnv','input','QC_WEB_PASSWORD'],['visible','output']]}}}};
+  process.env.QC_WEB_PASSWORD = 'x';
+  assert.match((await B.execute(pinned,root,{id:'search',key:'search:web:en',locale:'en'})).business.note,/QC_WEB_TRUSTED_HOSTS/);
+  delete process.env.QC_WEB_PASSWORD;
+  // A failed page keeps its diagnostics as evidence.
+  const missing = {...B.settings(root,'uat','web'),config:{...config,journeys:{search:{...config.journeys.search,path:'/missing'}}}};
+  const down = await B.execute(missing,root,{id:'search',key:'search:web:en',locale:'en'});
+  assert.equal(down.business.status,'blocked');
+  assert.match(down.business.note,/HTTP 404/);
+  assert.match(fs.readFileSync(path.join(root,down.business.evidence[0]),'utf8'),/Test page unavailable/);
   const {stdout} = await command('run','uat','--funnels','all','--platform','all');
   const file = stdout.match(/Report: (.+)report.md/)[1];
   const report = JSON.parse(fs.readFileSync(path.join(file,'report.json')));
@@ -50,9 +81,11 @@ async function run() {
   }
   config.journeys.search.steps.push(['label','input','Search'],['direction','body','ltr']);
   config.capture = 'ga4';
+  config.journeys.search.path = '/ga4';
   write('qc.web.json',config);
   assert.match((await command('run','mobile-web','--device','android')).stdout,/ACCEPT/);
   delete config.capture;
+  delete config.journeys.search.path;
   config.journeys.search.baselineSteps = [0];
   write('qc.web.json',config);
   await assert.rejects(command('run','web'),e=>e.code===4 && /NEEDS HUMAN/.test(e.stdout));

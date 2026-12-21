@@ -7,6 +7,29 @@ const { createRequire } = require('node:module');
 const { randomUUID } = require('node:crypto');
 const isWeb = p => ['web','mobile-web'].includes(p);
 const profiles = { iphone:'iPhone 13', android:'Pixel 5', ipad:'iPad Mini', samsung:'Galaxy S9+' };
+const LOCAL = ['localhost','127.0.0.1','[::1]'];
+const isLocal = url => url.protocol === 'http:' && LOCAL.includes(url.hostname);
+// GA4 item fields in a /g/collect pr1 value (idSKU~nmName~...).
+const GA4_ITEM = { id:'item_id', nm:'item_name', br:'item_brand', ca:'item_category', va:'item_variant', pr:'price', qt:'quantity' };
+
+// Test secrets (QC_WEB_*) are typed only on hosts the tester pins outside the
+// repository, in QC_WEB_TRUSTED_HOSTS (comma-separated host names), or on a
+// local fixture. A URL changed in qc.web.json by a pull request is not enough.
+function trustedHost(url, env = process.env) {
+  if (isLocal(url)) return true;
+  const pinned = String(env.QC_WEB_TRUSTED_HOSTS || '').split(',').map(h => h.trim().toLowerCase()).filter(Boolean);
+  return url.protocol === 'https:' && pinned.includes(url.hostname.toLowerCase());
+}
+
+// Playwright from the tester's workspace first, then from wherever this
+// runtime is installed (a qc-check checkout or the app's node_modules).
+function loadPlaywright(root) {
+  try { return createRequire(path.join(root,'qc.config.json'))('playwright'); }
+  catch (err) {
+    if (err.code !== 'MODULE_NOT_FOUND') throw err;
+    return require('playwright');
+  }
+}
 
 function settings(root, env, platform, options = {}) {
   const cfg = JSON.parse(fs.readFileSync(path.join(root,'qc.config.json')));
@@ -15,10 +38,17 @@ function settings(root, env, platform, options = {}) {
       cfg.backend?.protectedEnvs?.some(x => x.toLowerCase() === env) || !Object.hasOwn(config.urls, env))
     throw new Error('Configure an unprotected test environment in qc.web.json');
   const url = new URL(config.urls[env]);
-  if (url.username || url.password || url.search || url.hash ||
-      !(url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(url.hostname))))
+  if (url.username || url.password || url.search || url.hash || !(url.protocol === 'https:' || isLocal(url)))
     throw new Error('Use a clean HTTPS test URL or local HTTP fixture');
-  const pw = createRequire(path.join(root,'qc.config.json'))('playwright');
+  // Resource origins: HTTPS only, plain HTTP only for a local fixture.
+  const resourceOrigins = (config.resourceOrigins || []).map(o => {
+    let u;
+    try { u = new URL(o); } catch { throw new Error('Invalid resource origin in qc.web.json'); }
+    if (u.origin !== o.replace(/\/$/,'') || !(u.protocol === 'https:' || isLocal(u)))
+      throw new Error('Resource origins must be HTTPS origins (plain HTTP only for localhost): ' + o);
+    return u.origin;
+  });
+  const pw = loadPlaywright(root);
   const mobile = platform === 'mobile-web';
   const device = mobile ? options.device || config.device || 'android' : null;
   if (device && !Object.hasOwn(profiles,device)) throw new Error('Unknown mobile profile');
@@ -32,7 +62,7 @@ function settings(root, env, platform, options = {}) {
   if (mobile && !context.viewport) throw new Error('Device descriptor unavailable');
   delete context.defaultBrowserType;
   if (engine === 'firefox') delete context.isMobile;
-  return { root, config, url, browser, device, platform, engine:pw[engine], context, launch };
+  return { root, config, url, browser, device, platform, engine:pw[engine], context, launch, resourceOrigins, trusted: trustedHost(url) };
 }
 
 // Capture object pushes and gtag event calls, retaining only explicitly allowed fields.
@@ -44,12 +74,17 @@ function instrumentation(keys) {
       const name = e?.event || (e?.[0] === 'event' && e[1]);
       if (typeof name !== 'string' || !/^[\w.:-]+$/.test(name)) continue;
       const fields = e.event ? {...e.ecommerce, ...e} : e[2] || {};
+      // Product fields usually sit in ecommerce.items: a key missing at the
+      // top level is taken from the first item that has it.
+      const items = Array.isArray(fields.items) ? fields.items.filter(i => i && typeof i === 'object') : [];
       const params = {};
       for (const key of keys) {
-        const value = fields[key];
-        if (['string','number','boolean'].includes(typeof value)) params[key] = value;
+        const scalar = v => ['string','number','boolean'].includes(typeof v);
+        const value = scalar(fields[key]) ? fields[key] : items.map(i => i[key]).find(scalar);
+        if (scalar(value)) params[key] = value;
       }
-      window.qcCapture({name, params, sdk:'web'}).catch(() => {});
+      window.__qcPending = (window.__qcPending || 0) + 1;
+      window.qcCapture({name, params, sdk:'web'}).catch(() => {}).finally(() => { window.__qcPending -= 1; });
     }
     return push.apply(this,entries);
   };
@@ -105,7 +140,7 @@ async function action(page, step, values, locale) {
 }
 
 async function execute(settings, dir, row) {
-  const { config, url, platform, browser, device, engine, context, launch } = settings;
+  const { config, url, platform, browser, device, engine, context, launch, trusted } = settings;
   const journey = config.journeys?.[row.id];
   const steps = journey?.[platform] || journey?.steps;
   const data = {key:row.key, values:{}};
@@ -113,6 +148,8 @@ async function execute(settings, dir, row) {
   if (!Array.isArray(steps) || !steps.length) return blocked('No approved browser actions for this row');
   if (steps.some(([op,,key])=>op==='fillEnv' && (!/^QC_WEB_/.test(key) || !process.env[key])))
     return blocked('Missing configured test input');
+  if (steps.some(([op])=>op==='fillEnv') && !trusted)
+    return blocked('Test secrets are typed only on hosts pinned in QC_WEB_TRUSTED_HOSTS: ' + url.hostname + ' is not');
   if (!steps.some(([op])=>['text','visible','hidden','direction','focus','label'].includes(op)))
     return blocked('Include an explicit expected outcome in the journey');
   const target = new URL((journey.path || '').replaceAll('{locale}',encodeURIComponent(row.locale)),url);
@@ -121,12 +158,28 @@ async function execute(settings, dir, row) {
   const diagnostics = {platform,browser,device,visual:[],locale:row.locale, steps:[], errors:[], layout:[], requests:[]};
   const evidence = [];
   const events = [];
+  // Keep what the browser saw even when the row is blocked early.
+  const persist = (note, err) => {
+    if (err) diagnostics.errors.push(String(err.name || 'Error') + ': ' + String(err.message || '').split('\n')[0].slice(0, 200));
+    const files = [];
+    try {
+      fs.writeFileSync(path.join(dir, prefix + '.json'), JSON.stringify({...diagnostics, blocked: note}, null, 2));
+      files.push(prefix + '.json');
+      if (events.length) {
+        fs.writeFileSync(path.join(dir, prefix + '.log'), events.map(e=>'QC_EVENT '+JSON.stringify(e)).join('\n'));
+        files.push(prefix + '.log');
+      }
+    } catch { /* the blocked result still stands */ }
+    const out = blocked(note);
+    out.business.evidence = out.ui.evidence = [...evidence, ...files];
+    return out;
+  };
   let instance;
   try {
     instance = await engine.launch(launch);
     const ctx = await instance.newContext({...context, locale:row.locale === 'default' ? 'en' : row.locale, serviceWorkers:'block'});
     ctx.setDefaultTimeout(config.timeoutMs || 8000);
-    const origins = new Set([url.origin,...(config.resourceOrigins || [])]);
+    const origins = new Set([url.origin,...settings.resourceOrigins]);
     await ctx.route('**/*',route => {
       const request = route.request();
       const origin = new URL(request.url()).origin;
@@ -145,7 +198,13 @@ async function execute(settings, dir, row) {
         for (const [key,value] of new URLSearchParams(line)) fields.set(key,value);
         if (!fields.has('en')) continue;
         const params = {};
+        const item = {};
+        for (const part of (fields.get('pr1') || '').split('~')) {
+          const name = GA4_ITEM[part.slice(0,2)];
+          if (name) item[name] = ['price','quantity'].includes(name) ? Number(part.slice(2)) : part.slice(2);
+        }
         for (const key of keys) {
+          if (Object.hasOwn(item,key)) params[key] = item[key];
           if (fields.has('ep.'+key)) params[key] = fields.get('ep.'+key);
           if (fields.has('epn.'+key)) params[key] = Number(fields.get('epn.'+key));
         }
@@ -171,7 +230,7 @@ async function execute(settings, dir, row) {
     });
     ctx.on('requestfailed', r => { if (r.failure()?.errorText !== 'net::ERR_ABORTED') diagnostics.requests.push({type:r.resourceType(),status:'failed'}); });
     const response = await page.goto(target.href,{waitUntil:'domcontentloaded'});
-    if (!response || response.status() >= 400) return blocked('Test page unavailable');
+    if (!response || response.status() >= 400) return persist('Test page unavailable (HTTP ' + (response ? response.status() : 'no response') + ')');
     let failure;
     for (const [index, step] of steps.entries()) {
       try {
@@ -208,6 +267,11 @@ async function execute(settings, dir, row) {
     }
     diagnostics.timing = await page.evaluate(() => performance.getEntriesByType('navigation').map(n => Math.round(n.domContentLoadedEventEnd)));
     await page.waitForTimeout(config.settleMs ?? 250);
+    // Wait, within a bound, for dataLayer events still on their way to Node.
+    for (const open of ctx.pages()) {
+      await open.waitForFunction(() => !window.__qcPending, null, {timeout: config.drainMs ?? 5000})
+        .catch(() => diagnostics.errors.push('Event capture did not finish'));
+    }
     const file = prefix + '.json';
     fs.writeFileSync(path.join(dir,file),JSON.stringify(diagnostics,null,2));
     evidence.push(file);
@@ -220,9 +284,9 @@ async function execute(settings, dir, row) {
     data.analytics = failure ? {note:'Incomplete journey'} : {log};
     return data;
   } catch (err) {
-    return blocked('Browser or fixture unavailable (' + err.name + '). Check installation, URL and profile.');
+    return persist('Browser or fixture unavailable (' + err.name + '). Check installation, URL and profile.', err);
   } finally {
     if (instance) await instance.close();
   }
 }
-module.exports = {settings,execute,isWeb};
+module.exports = {settings,execute,isWeb,trustedHost};
