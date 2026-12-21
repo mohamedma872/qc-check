@@ -214,12 +214,18 @@ qc-check run uat --funnels all --platform all
 qc-check run uat --funnels failed --fresh
 ```
 
-Generation asks your agent for qc.funnels.draft.json. Because the sources are
-written by other people, qc-check fetches the ticket text itself and starts
-the agent without secrets in its environment, without a shell or web tools,
-and asking before any write (Claude Code: Read, Glob, Grep and Write only;
-Codex: read-only sandbox, untrusted approval). A custom agent cannot be
-restricted, so use --dry-run and paste the prompt yourself. Review the sources,
+Generation asks your agent for a draft. Because the sources are written by
+other people, qc-check fetches the ticket text itself and copies every source
+into a fresh draft folder, where the agent works. The agent's environment is
+built from an allowlist (PATH, HOME, locale and terminal settings): no
+tokens or other credentials reach it unless you name them in
+`agent.draftEnv`, for example `["ANTHROPIC_API_KEY"]` if you sign in with an
+API key. Claude Code gets Read, Glob, Grep and Write only, is denied reads
+under your home folder and the repository, and asks before writing. Codex
+writes only inside the draft folder and asks before commands; its sandbox
+does not stop reads elsewhere on disk. A custom agent cannot be restricted,
+so use --dry-run and paste the prompt yourself. Each run's draft is saved
+as qc-reports/funnel-drafts/<run>/qc.funnels.draft.json. Review the sources,
 journey expectations and event dictionary with Product and Analytics before
 copying approved entries into qc.funnels.json. Keep criticalJourneys in
 qc.uat.json aligned. With agent none or --dry-run you receive the prompt only.

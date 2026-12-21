@@ -31,11 +31,52 @@ try {
   assert.deepEqual(F.platformsFor([webOnly], 'all', ['android','web']), ['web']);
   // Funnel drafting: no secrets, no shell, writes need approval.
   const R = require('../cli/run');
-  const env = R.draftEnv({PATH:'/bin', JIRA_API_TOKEN:'t', QC_CRED_DEV_PASSWORD:'p', QC_WEB_SECRET:'s', GITHUB_TOKEN:'g', ANTHROPIC_API_KEY:'a', HOME:'/h'});
-  assert.deepEqual(Object.keys(env).sort(), ['ANTHROPIC_API_KEY','HOME','PATH']);
-  assert.deepEqual(R.draftCommand('claude','P').argv, ['--tools','Read,Glob,Grep,Write','--permission-mode','default','P']);
-  assert.deepEqual(R.draftCommand('codex','P').argv.slice(0,4), ['--sandbox','read-only','--ask-for-approval','untrusted']);
+  // An allowlist: agent credentials and unknown names stay out unless named.
+  const full = {PATH:'/bin', HOME:'/h', LC_ALL:'C', JIRA_API_TOKEN:'t', QC_CRED_DEV_PASSWORD:'p', QC_WEB_SECRET:'s', GITHUB_TOKEN:'g',
+    ANTHROPIC_API_KEY:'a', CLAUDE_CODE_OAUTH_TOKEN:'o', AWS_ACCESS_KEY_ID:'k', DATABASE_URL:'d'};
+  assert.deepEqual(Object.keys(R.draftEnv(full)).sort(), ['HOME','LC_ALL','PATH']);
+  assert.deepEqual(Object.keys(R.draftEnv(full, ['ANTHROPIC_API_KEY'])).sort(), ['ANTHROPIC_API_KEY','HOME','LC_ALL','PATH']);
+  const claude = R.draftCommand('claude','P',{dir:'/tmp/d', host:'/repo'});
+  assert.equal(claude.cwd, '/tmp/d');
+  assert.deepEqual(JSON.parse(claude.argv[claude.argv.indexOf('--settings')+1]).permissions.deny, ['Read(~/**)','Edit(~/**)','Read(//repo/**)','Edit(//repo/**)']);
+  assert.equal(claude.argv[claude.promptIndex], 'P');
+  // Codex can write its draft, but only inside the draft folder.
+  const codex = R.draftCommand('codex','P',{dir:'/tmp/d'});
+  assert.deepEqual(codex.argv, ['--sandbox','workspace-write','--ask-for-approval','untrusted','-C','/tmp/d','P']);
+  assert.equal(codex.argv[codex.promptIndex], 'P');
   assert.equal(R.draftCommand('custom','P'), null);
+  // Each drafting run gets its own folder and its own saved draft.
+  const host = fs.mkdtempSync(path.join(require('os').tmpdir(), 'draft-host-'));
+  fs.writeFileSync(path.join(host,'qc.funnels.json'),'{"funnels":[]}');
+  fs.writeFileSync(path.join(host,'brd.md'),'# BRD');
+  const one = R.prepareDraft(host, [], {brd:'brd.md', figma:'https://figma.example/x'});
+  const two = R.prepareDraft(host, [], {});
+  assert.notEqual(one.dir, two.dir);
+  assert.deepEqual(one.copied.files, {'qc.funnels.json':'qc.funnels.json', guide:'uat-guide.md', brd:'brd.md', figma:'https://figma.example/x'});
+  assert.throws(() => R.keepDraft(host, two.dir), /wrote no qc.funnels.draft.json/);
+  fs.writeFileSync(path.join(one.dir,'qc.funnels.draft.json'),'{"funnels":[]}');
+  fs.writeFileSync(path.join(two.dir,'qc.funnels.draft.json'),'{"funnels":[{"id":"b"}]}');
+  assert.notEqual(R.keepDraft(host, one.dir), R.keepDraft(host, two.dir));
+  for (const d of [one.dir, two.dir, host]) fs.rmSync(d, {recursive:true, force:true});
+  // A tracker that does not answer fails within the bound instead of hanging.
+  assert.throws(() => R.trackerGet('/nonexistent-host', 'ABC-1'), /could not read ABC-1/);
+  // Evidence proving a row of another ticket in the batch is refused.
+  {
+    const other = {key:'ABC-2', flowPlan:[{key:'checkout:android:en', details:{ui:{evidence:['shared.png']}}}]};
+    const mine = {key:'ABC-1', checks:[], flowPlan:[{id:'checkout', key:'checkout:android:en', platform:'android', locale:'en'}]};
+    write('shared.png', 1);
+    assert.throws(() => F.record(dir, mine, mine.flowPlan[0], checkout, {business:{status:'pass',evidence:['shared.png']}}, f => f, {}, '', [mine, other]),
+      /already proves row ABC-2 checkout:android:en/);
+  }
+  // Unknown platform names are reported when definitions load.
+  write('qc.funnels.json', {funnels:[{...checkout, platforms:['android','andriod']}]});
+  assert.throws(() => F.catalog(dir), /platforms must be a non-empty list/);
+  write('qc.funnels.json', {funnels:defs});
+  // The affected scope uses the ticket text to choose platforms.
+  const webSearch = {id:'web-search', impact:['search'], platforms:['web'], steps:[{event:'x'}]};
+  assert.deepEqual(F.platformsFor([webSearch, androidOnly], 'affected', ['android','web'], [], 'ABC-1 Search box'), ['web']);
+  assert.deepEqual(F.platformsFor([webSearch, androidOnly], 'affected', ['android','web']), ['android','web']);
+  assert.equal(R.webOnlyFlow({defs:[androidOnly], platforms:['android','web'], webOnly:true}), true);
   // Browser-only is judged from the funnels that get rows.
   assert.equal(R.webOnlyFlow({defs:[webOnly], scope:'all', platforms:['android','web']}), true);
   assert.equal(R.webOnlyFlow({defs:[webOnly, androidOnly], scope:'all', platforms:['android','web']}), false);
@@ -95,9 +136,17 @@ try {
   assert.throws(() => U.main(['observe',key,'--file','obs.json','--dir',dir]), /already proves row checkout:android:en/);
   // An older observation never replaces a newer one.
   assert.throws(() => observe('ios', values, 'purchase', {capturedAt:'2000-01-01T00:00:00Z'}), /Stale observation/);
-  // A log changed after its observation no longer counts.
+  // A log changed after its observation no longer counts, in the matrix and
+  // in the saved analytics check alike.
   fs.appendFileSync(path.join(dir,'android.log'),'\nQC_EVENT '+JSON.stringify({name:'purchase'}));
   assert.equal(report().funnels[0].analytics,'blocked');
+  assert.equal(saved().find(c => c.id === 'flow:checkout:android:en:analytics').status, 'blocked');
+  // An analytics check saved before hashes were kept (an older batch) is blocked too.
+  const legacy = JSON.parse(fs.readFileSync(path.join(dir,'progress.json')));
+  delete legacy.tickets[key].flowPlan.find(r => r.platform === 'ios').details.analytics.hash;
+  write('progress.json', legacy);
+  assert.equal(report().funnels[1].analytics,'blocked');
+  observe('ios',values);
   observe('android',values);
   assert.equal(report().tickets[0].verdict,'ACCEPT');
   assert.throws(() => cmd('publish',key,'--yes'),/cannot publish/);

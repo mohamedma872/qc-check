@@ -5,6 +5,9 @@ const crypto = require('crypto');
 const { loadDefs, verify, parseEvents } = require('./funnel');
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const NATIVE = ['device', 'android', 'ios', 'huawei'];
+// Every platform a funnel or a run may name; anything else is a typo that
+// would silently drop coverage.
+const PLATFORMS = [...NATIVE, 'web', 'mobile-web'];
 const sha256 = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const axes = ['business', 'analytics', 'ui'];
 function requireValue(ok, message) { if (!ok) throw new Error(message); }
@@ -16,8 +19,8 @@ function catalog(root) {
     requireValue(/^[\w-]+$/.test(f.id), 'Use letters, digits, _ or - in funnel IDs');
     requireValue(f.impact === undefined || (Array.isArray(f.impact) && f.impact.every(w => typeof w === 'string')),
       'Funnel ' + f.id + ': impact must be a list of words');
-    requireValue(f.platforms === undefined || (Array.isArray(f.platforms) && f.platforms.every(x => typeof x === 'string')),
-      'Funnel ' + f.id + ': platforms must be a list of platform names');
+    requireValue(f.platforms === undefined || (Array.isArray(f.platforms) && f.platforms.length > 0 && f.platforms.every(x => PLATFORMS.includes(x))),
+      'Funnel ' + f.id + ': platforms must be a non-empty list of ' + PLATFORMS.join(', '));
     const journey = uat.criticalJourneys?.find(j => (j.funnel || j.id) === f.id);
     return { ...f, critical: f.critical ?? !!journey, journey: f.journey || journey?.steps || [] };
   });
@@ -73,8 +76,10 @@ function applies(f, platform) {
 
 // Platforms that will get at least one row for this scope. Browser-only
 // batches skip native prerequisites based on this, not on the global list.
-function platformsFor(defs, scope, platforms, failed = []) {
-  const chosen = select(defs, scope, '', failed);
+// `text` is the batch's ticket keys, titles and criteria, so the affected and
+// release scopes choose the same funnels here as plan does later.
+function platformsFor(defs, scope, platforms, failed = [], text = '') {
+  const chosen = select(defs, scope, text, failed);
   return platforms.filter(p => chosen.some(f => applies(f, p)));
 }
 
@@ -106,7 +111,9 @@ function business(f, values) {
 
 // When the observation was captured: its capturedAt, else the file time the
 // caller passes. An older observation never replaces a newer one.
-function record(dir, t, row, f, data, evidence, tokens = {}, capturedAt = '') {
+// `batch` is every ticket of the batch: evidence proving a row of another
+// ticket is refused too.
+function record(dir, t, row, f, data, evidence, tokens = {}, capturedAt = '', batch = []) {
   const at = String(data.capturedAt || capturedAt || '');
   requireValue(!data.capturedAt || !Number.isNaN(Date.parse(data.capturedAt)), 'capturedAt must be an ISO time');
   if (row.capturedAt && at && Date.parse(at) < Date.parse(row.capturedAt))
@@ -114,9 +121,12 @@ function record(dir, t, row, f, data, evidence, tokens = {}, capturedAt = '') {
   const { problems, missing } = business(f, data.values);
   // Evidence proves one row: a file already used by another row is refused.
   const owner = new Map();
-  for (const other of t.flowPlan || []) {
-    if (other.key === row.key) continue;
-    for (const c of Object.values(other.details || {})) for (const e of c.evidence || []) owner.set(e, other.key);
+  for (const ticket of [t, ...batch.filter(b => b && b !== t && b.key !== t.key)]) {
+    for (const other of ticket.flowPlan || []) {
+      if (ticket === t && other.key === row.key) continue;
+      const label = ticket === t ? other.key : ticket.key + ' ' + other.key;
+      for (const c of Object.values(other.details || {})) for (const e of c.evidence || []) owner.set(e, label);
+    }
   }
   const details = {};
   for (const axis of axes) {
@@ -171,6 +181,8 @@ function rows(t, exists, dir = '') {
     const statuses = axes.map(a => {
       const c = row.details?.[a];
       if (!c || !exists(c.evidence)) return 'blocked';
+      // A log saved before hashes were kept cannot be shown unchanged.
+      if (a === 'analytics' && !c.hash) return 'blocked';
       if (c.hash && dir && sha256(path.join(dir, c.evidence[0])) !== c.hash) return 'blocked';
       return c.status;
     });
@@ -196,4 +208,4 @@ function compare(rows, defs) {
   }
   return issues;
 }
-module.exports = { catalog, select, previous, plan, applies, platformsFor, business, record, rows, compare };
+module.exports = { PLATFORMS, catalog, select, previous, plan, applies, platformsFor, business, record, rows, compare };

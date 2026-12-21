@@ -57,6 +57,24 @@ try {
   // A lock left by a process that is gone is taken over; leftover temp files are not.
   fs.writeFileSync(path.join(dir,'concurrency.lock'),JSON.stringify({pid:999999999,at:Date.now()}));
   assert.equal(withLock(dir,()=>'ran'),'ran');
+  {
+    const lock = path.join(dir,'t.lock');
+    // A lock whose owner is gone is taken over at once.
+    fs.writeFileSync(lock, JSON.stringify({pid:2147483646, at:Date.now(), token:'dead'}));
+    assert.equal(withLock(dir,()=>'took over',{name:'t.lock',waitMs:500}),'took over');
+    assert.equal(fs.existsSync(lock),false);
+    // A live owner keeps its lock however old it is.
+    fs.writeFileSync(lock, JSON.stringify({pid:process.ppid, at:0, token:'live'}));
+    assert.throws(()=>withLock(dir,()=>'no',{name:'t.lock',waitMs:200,what:'t.json'}),/updating t.json/);
+    assert.equal(JSON.parse(fs.readFileSync(lock,'utf8')).token,'live');
+    fs.rmSync(lock);
+    // Release removes the lock only while it is still this holder's.
+    withLock(dir,()=>fs.writeFileSync(lock, JSON.stringify({pid:process.ppid, at:Date.now(), token:'other'})),{name:'t.lock'});
+    assert.equal(JSON.parse(fs.readFileSync(lock,'utf8')).token,'other');
+    fs.rmSync(lock);
+    // Re-entrant in one process.
+    assert.equal(withLock(dir,()=>withLock(dir,()=>'inner',{name:'t.lock'}),{name:'t.lock'}),'inner');
+  }
   assert.ok(!fs.existsSync(path.join(dir,'concurrency.lock')));
   save(dir,'scratch.json',{a:1});
   assert.ok(!fs.readdirSync(dir).some(f=>f.endsWith('.tmp')));

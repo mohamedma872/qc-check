@@ -43,34 +43,65 @@ function save(dir, name, data) {
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n');
   fs.renameSync(tmp, dest);
 }
-// Serialises read-modify-write on the run folder across processes. The lock
-// records its owner, and one left by a process that died is taken over.
+// Serialises read-modify-write on the run folder across processes.
 // `name` picks the lock file and `what` names the guarded file in the message.
 // Re-entrant within one process, so a command that calls another holds it once.
+//
+// The lock file is complete the moment it exists (written aside, then
+// hard-linked into place, which fails if a lock is already there). It names
+// its owner's pid and a random token. A lock is taken over only when its
+// owner process is gone, never for its age alone, and the takeover is an
+// atomic rename that exactly one waiter wins. A lock is removed on release
+// only while it still carries this holder's token.
 const held = new Set();
 function withLock(dir, fn, { staleMs = 120000, waitMs = 10000, name = 'concurrency.lock', what = 'concurrency.json' } = {}) {
   const lock = path.join(dir, name);
   if (held.has(lock)) return fn();
+  const token = crypto.randomBytes(8).toString('hex');
   const until = Date.now() + waitMs;
   for (;;) {
-    try {
-      fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() }), { flag: 'wx' });
-      break;
-    } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
-      if (lockIsStale(lock, staleMs)) { fs.rmSync(lock, { force: true }); continue; }
-      if (Date.now() > until) throw Error(`Another QC command is updating ${what}. Try again.`);
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-    }
+    if (tryCreate(lock, token)) break;
+    reclaimIfDead(lock, staleMs);
+    if (Date.now() > until) throw Error(`Another QC command is updating ${what}. Try again.`);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
   }
   held.add(lock);
-  try { return fn(); } finally { held.delete(lock); fs.rmSync(lock, { force: true }); }
+  try { return fn(); } finally { held.delete(lock); release(lock, token); }
 }
-function lockIsStale(lock, staleMs) {
-  let owner;
-  try { owner = JSON.parse(fs.readFileSync(lock, 'utf8')); } catch { return true; }
-  if (!owner || Date.now() - Number(owner.at || 0) > staleMs) return true;
+function tryCreate(lock, token) {
+  const tmp = `${lock}.${process.pid}.${token}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ pid: process.pid, at: Date.now(), token }));
+  try { fs.linkSync(tmp, lock); return true; }
+  catch (e) { if (e.code !== 'EEXIST') throw e; return false; }
+  finally { fs.rmSync(tmp, { force: true }); }
+}
+function readOwner(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+}
+function ownerGone(owner, file, staleMs) {
+  if (!owner) {
+    // Unreadable: only a file left half-written by an old runtime, and only
+    // once it is old.
+    try { return Date.now() - fs.statSync(file).mtimeMs > staleMs; } catch { return false; }
+  }
   try { process.kill(owner.pid, 0); return false; } catch (e) { return e.code === 'ESRCH'; }
+}
+function reclaimIfDead(lock, staleMs) {
+  const seen = readOwner(lock);
+  if (!ownerGone(seen, lock, staleMs)) return;
+  const aside = `${lock}.${crypto.randomBytes(8).toString('hex')}.stale`;
+  try { fs.renameSync(lock, aside); } catch { return; } // another waiter won
+  const moved = readOwner(aside);
+  if (seen && moved && moved.token !== seen.token) {
+    // A live lock replaced the dead one between the check and the rename:
+    // put it back.
+    try { fs.linkSync(aside, lock); } catch { /* a new lock is already there */ }
+  }
+  fs.rmSync(aside, { force: true });
+}
+function release(lock, token) {
+  const owner = readOwner(lock);
+  if (owner && owner.token === token) fs.rmSync(lock, { force: true });
 }
 function target(dir) { return read(dir, 'pr-target.json'); }
 function bind(run, pr) {

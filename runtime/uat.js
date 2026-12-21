@@ -43,15 +43,15 @@ function matrix(t, dir) {
 // kept in row.details and restored once the difference is gone.
 function syncFlowChecks(t, dir) {
   for (const r of matrix(t, dir)) {
-    const own = r.details?.business;
-    const check = t.checks.find(c => c.id === 'flow:' + r.key + ':business');
-    if (!own || !check) continue;
-    if (r.differences?.length) {
-      check.status = r.business;
-      check.note = [own.note, ...r.differences].filter(Boolean).join(', ');
-    } else {
-      check.status = own.status;
-      check.note = own.note;
+    for (const axis of ['business', 'analytics', 'ui']) {
+      const own = r.details?.[axis];
+      const check = t.checks.find(c => c.id === 'flow:' + r.key + ':' + axis);
+      if (!own || !check) continue;
+      const notes = [own.note];
+      if (axis === 'business' && r.differences?.length) notes.push(...r.differences);
+      else if (r[axis] !== own.status) notes.push(axis === 'analytics' ? 'log changed, missing or saved without a hash: observe again' : 'evidence missing: observe again');
+      check.status = r[axis];
+      check.note = notes.filter(Boolean).join(', ');
     }
   }
 }
@@ -555,6 +555,7 @@ const out = (s) => process.stdout.write(`${s}\n`);
 // list that mixes web and native does not count when the chosen funnels apply
 // to the web only.
 function webOnlyFlow(flow) {
+  if (typeof flow?.webOnly === 'boolean') return flow.webOnly;
   if (!flow?.platforms?.length) return false;
   // eslint-disable-next-line global-require
   const { isWeb } = require('./browser');
@@ -579,7 +580,9 @@ function initLocked(args, tickets, dir) {
   const policy = path.join(dir, 'flow-policy.json');
   if (fs.existsSync(policy)) {
     const next = JSON.parse(fs.readFileSync(policy, 'utf8'));
-    if (p.flow && JSON.stringify(next) !== JSON.stringify(p.flow)) throw new Error('Funnel definitions changed. Start a fresh run.');
+    // webOnly comes from ticket text, which may be edited between resumes.
+    const same = (a, b) => JSON.stringify({ ...a, webOnly: undefined }) === JSON.stringify({ ...b, webOnly: undefined });
+    if (p.flow && !same(next, p.flow)) throw new Error('Funnel definitions changed. Start a fresh run.');
     p.flow = next;
     for (const k of tickets) p.tickets[k].flowRequired = true;
   }
@@ -667,7 +670,8 @@ async function cmdSecurity(args, deps) {
   let p = null;
   try {
     dir = deps.runDir || batchDir(args);
-    p = load(dir);
+    load(dir);
+    p = true;
   } catch (_) {
     if (typeof args.dir === 'string') throw new Error(`no UAT batch in ${path.resolve(args.dir)}`);
     dir = null;
@@ -682,13 +686,19 @@ async function cmdSecurity(args, deps) {
   out('');
   out(`Saved in ${path.join(outDir, 'security')}`);
   if (p) {
-    // A platform that failed this time keeps its last good scan.
-    const fresh = new Set(summary.results.map(r => r.platform));
-    const kept = ((p.security && p.security.results) || []).filter(r => !fresh.has(r.platform));
-    p.security = { ...summary, results: [...summary.results, ...kept] };
-    const t = summary.results.reduce((a, r) => ({ high: a.high + r.counts.high, warning: a.warning + r.counts.warning }), { high: 0, warning: 0 });
-    save(dir, p, `security scan: ${t.high} high, ${t.warning} warning${summary.errors.length ? `, ${summary.errors.length} not scanned` : ''}`);
-    if (fs.existsSync(path.join(dir, 'report.md'))) writeReport(dir, p);
+    // The scan runs without the lock (it can take minutes); its result is
+    // merged into the latest progress under the lock, so updates saved
+    // meanwhile are kept.
+    locked(dir, () => {
+      const latest = load(dir);
+      // A platform that failed this time keeps its last good scan.
+      const fresh = new Set(summary.results.map(r => r.platform));
+      const kept = ((latest.security && latest.security.results) || []).filter(r => !fresh.has(r.platform));
+      latest.security = { ...summary, results: [...summary.results, ...kept] };
+      const t = summary.results.reduce((a, r) => ({ high: a.high + r.counts.high, warning: a.warning + r.counts.warning }), { high: 0, warning: 0 });
+      save(dir, latest, `security scan: ${t.high} high, ${t.warning} warning${summary.errors.length ? `, ${summary.errors.length} not scanned` : ''}`);
+      if (fs.existsSync(path.join(dir, 'report.md'))) writeReport(dir, latest);
+    });
   } else {
     out('NOTE: no UAT batch is running, so the scan is not in a batch report. Run it again after uat.js init to add it.');
   }
@@ -757,10 +767,10 @@ async function runBrowserRows(p, ticket, dir) {
   if (!rows.length) throw new Error('No web rows planned');
   // qc.web.json is read and checked once, before the first row, so every row
   // of the batch runs the same journeys. The snapshot is kept as evidence.
+  const web = browser.readWeb(root);
   const snapshot = {};
-  for (const platform of new Set(rows.map(r => r.platform))) snapshot[platform] = browser.settings(root, p.env, platform, p.flow.browser);
-  const config = Object.values(snapshot)[0].config;
-  fs.writeFileSync(path.join(dir, 'web-config-' + require('node:crypto').randomUUID() + '.json'), JSON.stringify(config, null, 2));
+  for (const platform of new Set(rows.map(r => r.platform))) snapshot[platform] = browser.settings(root, p.env, platform, p.flow.browser, web);
+  fs.writeFileSync(path.join(dir, 'web-config-' + require('node:crypto').randomUUID() + '.json'), web.raw);
   for (const row of rows) {
     const settings = snapshot[row.platform];
     const observation = await browser.execute(settings, dir, row);
@@ -816,6 +826,11 @@ function command(cmd, args, dir, deps) {
       if (!plan.length) throw new Error('No applicable platforms');
       if (t.flowPlan && t.flowPlan.map(r => r.key).join() !== plan.map(r => r.key).join()) throw new Error('Scope changed. Start a fresh run.');
       t.flowPlan = t.flowPlan || plan;
+      // Prerequisites follow the rows actually planned: browser-only rows
+      // need no phone setup, and any native row needs it.
+      // eslint-disable-next-line global-require
+      const webRows = t.flowPlan.every(r => require('./browser').isWeb(r.platform));
+      if (webOnlyFlow(p.flow) !== webRows) p.prereqs = prereqs(p.order, webRows);
       t.flowDefs = p.flow.defs.filter(f => plan.some(r => r.id === f.id));
       if (key === 'LOCAL_FLOW') {
         for (const f of t.flowDefs) {
@@ -839,7 +854,7 @@ function command(cmd, args, dir, deps) {
       const tokens = tokensFile ? JSON.parse(fs.readFileSync(path.resolve(root, tokensFile), 'utf8')) : {};
       flows.record(dir, t, row, t.flowDefs.find(f => f.id === row.id), data, files =>
         evidencePaths(dir, files.join(','), { required: files.length > 0 }), tokens.tokens || tokens,
-        fs.statSync(path.join(dir, file)).mtime.toISOString());
+        fs.statSync(path.join(dir, file)).mtime.toISOString(), Object.values(p.tickets));
       syncFlowChecks(t, dir);
       save(dir, p, key + ' observed ' + row.key);
       out(JSON.stringify(matrix(t, dir).find(r => r.key === row.key)));
@@ -1005,6 +1020,7 @@ function command(cmd, args, dir, deps) {
       return 0;
     }
     case 'report': {
+      for (const t of Object.values(p.tickets)) if (t.flowPlan) syncFlowChecks(t, dir);
       for (const t of Object.values(p.tickets)) {
         if (t.flowRequired && t.status === 'done') Object.assign(t, computeVerdict(t, { dir, needs: p.needs, languages: p.languages }));
       }
