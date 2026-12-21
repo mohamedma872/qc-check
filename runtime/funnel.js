@@ -109,6 +109,87 @@ function readTokens(file) {
   return raw.tokens && typeof raw.tokens === 'object' ? raw.tokens : raw;
 }
 
+// Firebase also logs every event in full when it uploads it, as an
+// indented block that logcat does not cut:
+//   event {
+//     name: view_item
+//     timestamp_millis: 1797857374329
+//     param {
+//       name: currency
+//       string_value: SAR
+//     }
+//     param { name: items  param { param { name: item_id ... } } }
+//   }
+// Each block becomes { name, ms, params }. A nested parameter (items) keeps
+// its inner values as "key=value, ..." text, as the Bundle line shows them.
+function uploadBlocks(lines) {
+  const out = [];
+  let ev = null;
+  let depth = 0;
+  const stack = [];
+  for (const raw of lines) {
+    const m = /FA-SVC\s*:\s?(.*)$/.exec(raw);
+    if (!m) continue;
+    const body = m[1].trim();
+    if (!ev) {
+      if (body === 'event {') { ev = { name: null, ms: null, params: {} }; depth = 1; stack.length = 0; }
+      continue;
+    }
+    if (body.endsWith('{')) {
+      depth += 1;
+      if (body === 'param {') stack.push({ depth, name: null, value: undefined, inner: [] });
+      continue;
+    }
+    if (body === '}') {
+      const top = stack[stack.length - 1];
+      if (top && top.depth === depth) {
+        stack.pop();
+        const parent = stack[stack.length - 1];
+        const value = top.value !== undefined ? top.value : top.inner.join(', ');
+        if (parent) {
+          if (top.name) parent.inner.push(`${top.name}=${value}`);
+          else if (top.inner.length) parent.inner.push(`{${top.inner.join(', ')}}`);
+        } else if (top.name) ev.params[stripAlias(top.name)] = value;
+      }
+      depth -= 1;
+      if (depth === 0) { if (ev.name) out.push(ev); ev = null; }
+      continue;
+    }
+    const kv = /^(\w+):\s?(.*)$/.exec(body);
+    if (!kv) continue;
+    const top = stack[stack.length - 1];
+    if (top && top.depth === depth) {
+      if (kv[1] === 'name') top.name = kv[2];
+      else if (/_value$/.test(kv[1])) top.value = kv[2];
+    } else if (depth === 1 && kv[1] === 'name') ev.name = stripAlias(kv[2]);
+    else if (depth === 1 && kv[1] === 'timestamp_millis') ev.ms = Number(kv[2]);
+  }
+  return out;
+}
+
+// A Firebase line that logcat cut gets its missing values from the upload
+// block of the same event: same name, logged within a few seconds. Each
+// block fills one event, the closest in time.
+function fillCut(events, blocks, windowMs = 5000) {
+  const used = new Set();
+  for (const e of events) {
+    if (!e.cut || e.ts === null) continue;
+    let best = -1;
+    let gap = Infinity;
+    blocks.forEach((b, i) => {
+      if (used.has(i) || b.name !== e.name || b.ms === null) return;
+      const d = Math.abs(b.ms - e.ts * 1000);
+      if (d <= windowMs && d < gap) { gap = d; best = i; }
+    });
+    if (best < 0) continue;
+    used.add(best);
+    e.params = { ...blocks[best].params, ...e.params };
+    e.cut = false;
+    e.filledFromUpload = true;
+  }
+  return events;
+}
+
 // Every analytics event in the text, in log order.
 function parseEvents(text, { tokens = {} } = {}) {
   const lines = String(text).split('\n');
@@ -142,7 +223,7 @@ function parseEvents(text, { tokens = {} } = {}) {
       events.push({ ...base, name: tokens[token] || `adjust:${token}`, params: { event_token: token }, source: 'adjust' });
     }
   });
-  return events;
+  return events.some(e => e.cut) ? fillCut(events, uploadBlocks(lines)) : events;
 }
 
 // ------------------------------------------------------------------ matching
@@ -434,4 +515,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { parseEvents, parseBundle, verify, loadDefs, valueMatches, main };
+module.exports = { parseEvents, parseBundle, uploadBlocks, verify, loadDefs, valueMatches, main };
