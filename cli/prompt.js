@@ -140,7 +140,7 @@ function uatTargetSection(target) {
     '',
     `- Tickets: ${target.tickets.join(', ')}. Give each one ACCEPT, REJECT or NEEDS HUMAN.`,
     `- Start: \`node ${RUNTIME_DIR}/uat.js init ${list}\` (already done by qc-check run), then`,
-    `  \`node ${RUNTIME_DIR}/uat.js prereqs\`. Stop and say what is missing if it is not ready.`,
+    `  \`node ${RUNTIME_DIR}/uat.js prereqs --tickets ${list}\`. Stop and say what is missing if it is not ready.`,
     `- Per ticket: \`node ${RUNTIME_DIR}/tracker.js get <KEY> --with-parent --with-comments --out <batch>/tickets/<KEY>.md\``,
     '  (or the tracker tool), then record criteria, checks, issues and the verdict with uat.js.',
     '- Acceptance criteria come from the ticket, its parent story, a criteria field, a comment, a',
@@ -471,6 +471,8 @@ function buildPrompt({ host, cfg, target, headless, env, runDir }) {
   parts.push(environmentSection(cfg, theEnv, runDir || peek.dir, peek.root));
   parts.push(layoutSection(host, cfg));
   parts.push(targetSection(target));
+  if (target.flow) parts.push('Mandatory funnel policy: ' + JSON.stringify({ scope: target.flow.scope, platforms: target.flow.platforms }) +
+    '. Follow the mandatory funnel matrix in uat.md. LOCAL_FLOW is local only. Skip Jira for it. Use approved journey criteria. Run node qc/uat.js plan KEY after criteria and node qc/uat.js observe KEY --file observation.json for every row before finish.');
   if (['pr','sweep'].includes(target.mode)) {
     parts.push('Before planning, run node qc/spec.js status and follow ' +
       path.join(PKG_ROOT,'skill','references','spec.md') +

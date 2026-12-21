@@ -252,3 +252,46 @@ node qc/uat.js publish ABC-101 --yes
 It posts the draft as a comment (gated by `tracker.publish`), and moves an
 accepted ticket to `acceptStatus` only when `writeBack` in `qc.uat.json` is
 `comment-and-transition`. A headless run never publishes.
+
+## Mandatory funnel matrix
+
+When the batch has flow-policy.json, use this section for funnel selection
+and recording. It supersedes manual selection and the separate funnel check in
+section 3. Keep the ticket criteria, build checks and defect evidence rules.
+
+1. For LOCAL_FLOW skip Jira reads and writes. Use the approved journeys in
+   the policy as local criteria. For real tickets record title and criteria
+   first. Run `node qc/uat.js plan KEY` and inspect every returned row.
+   If keyword selection misses a dependency, rerun with --funnels all.
+2. Verify the UAT build and environment. Use approved test accounts and sandbox
+   payments only. For each row use the named platform and locale, the same
+   market, SKU and fixture across platforms, and a fresh capture window.
+   Use an available browser harness for web rows. Block unavailable targets.
+   Follow the approved journey, checking business rules and interactive UI at
+   every step. Include approved negative branches as separate journeys.
+3. Capture events using section 3. Put one JSON file per row in the batch.
+   Paths are relative to the batch. Use the exact key returned by plan.
+   Never include payment, identity or account secrets in observations or logs.
+
+```json
+{
+  "key": "checkout:android:en",
+  "business": {"status":"pass","evidence":["cart.png","confirmation.png"]},
+  "ui": {"status":"pass","evidence":["recording.mp4"]},
+  "analytics": {"log":"events/checkout.log"},
+  "values": {
+    "product":{"sku":"X"},
+    "cart":{"sku":"X","price":10000,"quantity":2,"shipping":0,"discount":2000,"total":18000},
+    "confirmation":{"sku":"X","price":10000,"quantity":2,"shipping":500,"discount":2000,"total":18500}
+  }
+}
+```
+
+4. Run `node qc/uat.js observe KEY --file row.json` per row. Use pass, fail
+   or blocked with a note for business and UI. For unavailable analytics omit
+   log and explain in analytics.note. Capture a defect for each confirmed
+   failure including cross-platform differences, evidence and reproduction
+   steps. Inspect all rows again after the final observation. A device log
+   proves local emission only. Request backend confirmation when required.
+5. Finish and report as usual. Never publish LOCAL_FLOW. Preserve prior
+   evidence by using a fresh batch for a rerun.

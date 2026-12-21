@@ -3,6 +3,11 @@
   "funnels": [
     {
       "id": "checkout",
+      "critical": true,
+      "impact": ["checkout", "cart", "payment", "price", "discount", "shipping"],
+      "consistent": { "sku": ["product", "cart", "confirmation"] },
+      "totals": ["cart", "confirmation"],
+      "compare": ["confirmation.total"],
       "name": "Product to purchase",
       "steps": [
         { "event": "view_item", "params": { "item_id": "*", "currency": "*" } },
@@ -17,6 +22,7 @@
     },
     {
       "id": "sign-up",
+      "impact": ["register", "sign up", "otp"],
       "name": "Sign up with a phone number",
       "steps": [
         { "event": "sign_up_start" },
@@ -27,6 +33,7 @@
     },
     {
       "id": "search",
+      "impact": ["search", "filter", "price"],
       "name": "Search to product",
       "steps": [
         { "event": "search", "params": { "search_term": "*" } },

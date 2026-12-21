@@ -190,6 +190,49 @@ keeps the run failed. Prior failed scenarios in local run history are surfaced
 for related changes. No external defect tracker synchronization is required.
 Reports include `concurrency.json` alongside the existing summary and evidence.
 
+## On-demand UAT funnels
+
+Refresh the installed CLI, then run `qc-check setup --uat` in the tester
+folder to refresh qc/. Keep the approved test setup and enable only UAT
+builds. [UAT prerequisites](docs/UAT.md) still apply. Standalone journeys use
+LOCAL_FLOW instead of Jira. Production and protected environments are refused.
+
+```sh
+qc-check run uat --generate-funnels --brd requirements.pdf --figma design.pdf --tracking tracking.json
+qc-check run uat ABC-101
+qc-check run uat ABC-101,ABC-102 --release
+qc-check run uat --funnel checkout
+qc-check run uat --funnels critical
+qc-check run uat --funnels all --platform all
+qc-check run uat --funnels failed --fresh
+```
+
+Generation asks your agent for qc.funnels.draft.json. Review the sources,
+journey expectations and event dictionary with Product and Analytics before
+copying approved entries into qc.funnels.json. Keep criticalJourneys in
+qc.uat.json aligned. With agent none or --dry-run you receive the prompt only.
+
+Ticket selection matches impact phrases against ticket key, title and
+criteria, ignoring case. No matches means all funnels. Release mode adds
+critical journeys for the supplied tickets. Use --funnels all for uncertain
+dependencies. Failed reruns use rejected funnel IDs from the newest matrix
+report in the same environment. Pin a report with --from path/to/report.json.
+Use --fresh to keep a separate evidence folder.
+
+By default a row uses the current device. --platform all uses funnelPlatforms
+in qc.uat.json (default android and ios). Per-funnel platforms can narrow
+applicability. Huawei and web rows require your own connected device or
+browser harness. Unsupported execution stays blocked. Each selected row
+requires business, analytics and UI evidence in each configured language.
+
+[Example definitions](qc.funnels.example.json) show consistent fields across
+stages, totals for simple single-line baskets in integer minor units
+(price × quantity − discount + shipping) and compare fields for identical
+fixtures on different platforms. Omit totals for other pricing rules and
+check those against the approved requirements. See the [observation format](skill/references/uat.md#mandatory-funnel-matrix).
+The batch report.md and report.json include the matrix. Missing evidence
+prevents acceptance. The local dashboard shows individual checks.
+
 ## UAT acceptance
 
 Product owners or the delivery team share tickets; `qc-check run uat
