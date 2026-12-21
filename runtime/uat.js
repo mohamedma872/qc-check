@@ -60,6 +60,7 @@ Usage
   uat.js init <A,B,...>                   start (or resume) the batch for these tickets
   uat.js start <KEY> [--title <t>] [--app <name>]
   uat.js qa <KEY> <status>                the QA sub-task status as Jira shows it
+  uat.js browser <KEY>                      execute planned browser rows
   uat.js plan <KEY>                         show mandatory funnel rows
   uat.js observe <KEY> --file <observation>  record one row from a batch JSON file
   uat.js criterion <KEY> <ID> --text <t> --source story|parent|field|comment|brd|figma
@@ -514,10 +515,10 @@ function loadCfg() {
   }
 }
 
-function prereqs(tickets) {
+function prereqs(tickets, webOnly = false) {
   const cfg = loadCfg();
   // eslint-disable-next-line global-require
-  return require('./uat-prereqs.js').evaluate({ root: cfg.repoRoot || process.cwd(), cfg, tickets, envName: process.env.QC_ENV || '' });
+  return require('./uat-prereqs.js').evaluate({ webOnly, root: cfg.repoRoot || process.cwd(), cfg, tickets, envName: process.env.QC_ENV || '' });
 }
 
 const out = (s) => process.stdout.write(`${s}\n`);
@@ -526,7 +527,7 @@ function cmdInit(args) {
   const tickets = parseTickets(args._.slice(1).join(','));
   if (!tickets.length) throw new Error('init needs the tickets: uat.js init ABC-101,ABC-102');
   const dir = batchDir(args);
-  const pre = prereqs(tickets);
+
   let p;
   try { p = load(dir); } catch (_) { p = emptyProgress(path.basename(path.dirname(path.dirname(dir))), process.env.QC_ENV || path.basename(path.dirname(dir))); }
   for (const k of tickets) {
@@ -539,6 +540,7 @@ function cmdInit(args) {
     p.flow = next;
     for (const k of tickets) p.tickets[k].flowRequired = true;
   }
+  const pre = prereqs(tickets, p.flow?.platforms?.every(require("./browser").isWeb));
   p.prereqs = pre;
   {
     const cfg = loadCfg();
@@ -704,6 +706,22 @@ function fetchTicketMarkdown(key) {
   return r.stdout;
 }
 
+async function runBrowserRows(p, ticket, dir) {
+  const browser = require('./browser');
+  if (!ticket.flowPlan?.length || !p.prereqs?.ready) throw new Error('A ready UAT batch and plan are required');
+  const root = loadCfg().repoRoot || process.cwd();
+  const rows = ticket.flowPlan.filter(row => browser.isWeb(row.platform));
+  if (!rows.length) throw new Error('No web rows planned');
+  for (const row of rows) {
+    const settings = browser.settings(root, p.env, row.platform, p.flow.browser);
+    const observation = await browser.execute(settings, dir, row);
+    const file = 'observation-' + require('node:crypto').randomUUID() + '.json';
+    fs.writeFileSync(path.join(dir,file), JSON.stringify(observation,null,2));
+    main(['observe',ticket.key,'--file',file,'--dir',dir]);
+  }
+  return 0;
+}
+
 function main(argv, deps = {}) {
   const args = parseArgv(argv);
   const cmd = args._[0];
@@ -713,7 +731,7 @@ function main(argv, deps = {}) {
   if (cmd === 'locale') return cmdLocale(args, deps);
 
   if (cmd === 'prereqs') {
-    const result = prereqs(parseTickets(args.tickets));
+    const result = prereqs(parseTickets(args.tickets), args.web === true);
     // eslint-disable-next-line global-require
     out(args.json ? JSON.stringify(result, null, 2) : require('./uat-prereqs.js').format(result));
     return result.ready ? 0 : 4;
@@ -736,6 +754,7 @@ function main(argv, deps = {}) {
   const key = args._[1];
 
   switch (cmd) {
+    case 'browser': return runBrowserRows(p, ticketOf(p,key), dir);
     case 'plan': {
       const t = ticketOf(p, key);
       if (!p.flow) throw new Error('Start with qc-check run uat');

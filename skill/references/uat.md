@@ -266,7 +266,11 @@ section 3. Keep the ticket criteria, build checks and defect evidence rules.
 2. Verify the UAT build and environment. Use approved test accounts and sandbox
    payments only. For each row use the named platform and locale, the same
    market, SKU and fixture across platforms, and a fresh capture window.
-   Use an available browser harness for web rows. Block unavailable targets.
+   Run `node qc/uat.js browser KEY` once after plan for browser rows. This
+   records all web and mobile-web observations automatically. Steps 3 and 4
+   below apply only to native rows. For browser-only runs skip native build
+   and device checks and use prereqs --web --tickets KEY. Verify the test
+   deployment and record its version. Block unavailable targets.
    Follow the approved journey, checking business rules and interactive UI at
    every step. Include approved negative branches as separate journeys.
 3. Capture events using section 3. Put one JSON file per row in the batch.

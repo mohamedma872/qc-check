@@ -471,6 +471,11 @@ function buildPrompt({ host, cfg, target, headless, env, runDir }) {
   parts.push(environmentSection(cfg, theEnv, runDir || peek.dir, peek.root));
   parts.push(layoutSection(host, cfg));
   parts.push(targetSection(target));
+  if (target.browser) parts.push('Browser-only execution replaces native device steps. Review requirements and changes as usual. Verify the configured test deployment matches the revision, or mark blocked. Run qc-check run ' + target.browser.platform +
+    ' --env ' + theEnv + (target.browser.browser ? ' --browser ' + target.browser.browser : '') +
+    (target.browser.device ? ' --device ' + target.browser.device : '') +
+    ' in a separate process with QC_RUN_DIR unset. Retain the original run directory. Link the resulting browser report and evidence in the parent review. A failed, missing or blocked journey prevents approval.');
+  if (target.flow?.browser) parts.push('After plan, run node qc/uat.js browser KEY for every ticket. It automatically records browser observations. Never overwrite browser checks manually. For browser-only batches pass --web to prereqs and skip Appium, mobile builds and native-only steps. For mixed batches keep all native checks.');
   if (target.flow) parts.push('Mandatory funnel policy: ' + JSON.stringify({ scope: target.flow.scope, platforms: target.flow.platforms }) +
     '. Follow the mandatory funnel matrix in uat.md. LOCAL_FLOW is local only. Skip Jira for it. Use approved journey criteria. Run node qc/uat.js plan KEY after criteria and node qc/uat.js observe KEY --file observation.json for every row before finish.');
   if (['pr','sweep'].includes(target.mode)) {

@@ -190,6 +190,13 @@ keeps the run failed. Prior failed scenarios in local run history are surfaced
 for related changes. No external defect tracker synchronization is required.
 Reports include `concurrency.json` alongside the existing summary and evidence.
 
+## Desktop and mobile web
+
+[Set up Playwright and browser journeys](docs/WEB.md). Run approved journeys
+with `qc-check run web` or `qc-check run mobile-web --device iphone`.
+Browser-only runs use the local UAT dashboard and reports. Mobile web uses
+emulation. For tickets use `qc-check run uat ABC-101 --platform web`.
+
 ## On-demand UAT funnels
 
 Refresh the installed CLI, then run `qc-check setup --uat` in the tester
@@ -221,8 +228,7 @@ Use --fresh to keep a separate evidence folder.
 
 By default a row uses the current device. --platform all uses funnelPlatforms
 in qc.uat.json (default android and ios). Per-funnel platforms can narrow
-applicability. Huawei and web rows require your own connected device or
-browser harness. Unsupported execution stays blocked. Each selected row
+applicability. Huawei needs a connected device. Browser rows use Playwright. Unsupported execution stays blocked. Each selected row
 requires business, analytics and UI evidence in each configured language.
 
 [Example definitions](qc.funnels.example.json) show consistent fields across
