@@ -211,8 +211,55 @@ function journeyNames(p) {
 function rowId(r) {
   return `${r.ticket.key}-${r.key}`.replace(/[^A-Za-z0-9_-]/g, '-');
 }
+const anchor = (ticket, key) => `${ticket}-${key}`.replace(/[^A-Za-z0-9_-]/g, '-');
+const issueAnchor = i => `issue-${anchor(i.ticket, i.id)}`;
 
-function journeysSection(rows, box, dir) {
+// The journey row a problem was found on: from its title prefix
+// (checkout:ios:en: ...) or the --row it was recorded with.
+function issueRow(i) {
+  const m = ROW.exec(i.title || '');
+  return m ? `${m[1]}:${m[2]}:${m[3]}` : String(i.row || '');
+}
+
+// Test data of a row as [label, value] pairs: what the tester wrote, plus the
+// product code and cart total the row recorded, when not already given.
+function rowData(r) {
+  const out = Object.entries(r.testData || {});
+  const has = re => out.some(([k]) => re.test(k));
+  const v = r.values || {};
+  const sku = (v.product && v.product.sku) || (v.cart && v.cart.sku) || (v.list && v.list.sku);
+  if (sku && !has(/sku|product|code/i)) out.push(['Product code', String(sku)]);
+  const total = v.cart && v.cart.total;
+  if (Number.isSafeInteger(total) && !has(/total/i)) out.push(['Cart total', (total / 100).toFixed(2)]);
+  return out;
+}
+const dataList = pairs => (pairs.length ? `<dl class="tdata">${pairs.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>` : '');
+
+// Live problems (not set aside, not on a skipped journey) by journey row key.
+function problemsByRow(p, issueSkipped) {
+  const map = {};
+  for (const k of p.order) {
+    for (const i of p.tickets[k].issues) {
+      if (i.waived || issueSkipped(p.tickets[k], i)) continue;
+      const key = issueRow(i);
+      if (key) (map[`${k}|${key}`] = map[`${k}|${key}`] || []).push({ ...i, ticket: k });
+    }
+  }
+  return map;
+}
+
+// Above the three results of a row: the test data, the screens visited and
+// the problems written up for it, each linking to its card.
+function rowFacts(r, found, names) {
+  const data = rowData(r);
+  const pathLine = (r.path || []).length ? `<p class="steps"><span class="meta">Screens</span> ${r.path.map(esc).join(' <span class="arrow">→</span> ')}</p>` : '';
+  const probs = found.length ? `<div class="found"><span class="meta">${found.length === 1 ? 'Problem' : `${found.length} problems`} written up</span><ul>${found.map(i => `<li><a href="#${esc(issueAnchor(i))}"><span class="sev ${esc(i.severity)}">${esc(SEVERITY[i.severity] || i.severity)}</span> ${esc(issueParts(i, names).title)}</a></li>`).join('')}</ul></div>`
+    : r.state === 'fail' ? '<div class="found"><span class="meta">The problem here is not written up yet; it is added to Problems found once reviewed.</span></div>' : '';
+  if (!data.length && !pathLine && !probs) return '';
+  return `<div class="rowfacts">${data.length ? `<div><span class="meta">Test data</span>${dataList(data)}</div>` : ''}${pathLine}${probs}</div>`;
+}
+
+function journeysSection(rows, box, dir, byRow = {}, names = {}) {
   if (!rows.length) return '';
   const journeys = [];
   for (const r of rows) if (!journeys.some(j => j.id === r.id && j.ticket === r.ticket.key)) journeys.push({ id: r.id, ticket: r.ticket.key, def: r.def });
@@ -237,6 +284,7 @@ function journeysSection(rows, box, dir) {
       <section class="place ${r.state}" id="row-${esc(rowId(r))}">
         <header><strong>${esc(place(r.platform, r.locale))}</strong><span class="chip ${r.state}">${STATUS[r.state]}</span></header>
         ${r.state === 'skipped' ? `<p class="meta pad">Skipped on purpose: ${esc(r.skipped.reason)}</p>` : r.state === 'none' ? '<p class="meta pad">Not tested yet.</p>' : `
+        ${rowFacts(r, byRow[`${r.ticket.key}|${r.key}`] || [], names)}
         <div class="aspects">${Object.keys(AXIS).map((a) => {
           const d = r.details[a] || {};
           const note = [d.note, a === 'business' ? (r.differences || []).join(', ') : ''].filter(Boolean).join(', ');
@@ -277,7 +325,7 @@ function issueParts(i, names) {
     where: [journey, at].filter(Boolean).join(' · '), journey, place: at };
 }
 
-function problemsSection(p, dir, CATEGORIES, box, names, issueSkipped) {
+function problemsSection(p, dir, CATEGORIES, box, names, issueSkipped, rows = []) {
   const live = [];
   const dropped = [];
   let skipped = 0;
@@ -292,16 +340,20 @@ function problemsSection(p, dir, CATEGORIES, box, names, issueSkipped) {
   }
   const split = i => issueParts(i, names);
   const item = (i) => {
-    const { title, where } = split(i);
+    const { title, journey, place: at } = split(i);
+    const key = issueRow(i);
+    const row = rows.find(r => r.ticket.key === i.ticket && r.key === key);
+    const where = journey ? (row ? `<a href="#row-${esc(rowId(row))}">${esc(journey)} · ${esc(at)}</a>` : esc([journey, at].join(' · '))) : '';
+    const data = row ? rowData(row) : [];
     const ev = i.evidence || [];
     const count = (n, one) => (n ? `${n} ${one}${n === 1 ? '' : 's'}` : '');
     const proof = [count(ev.filter(rel => IMAGE.test(rel)).length, 'screenshot'), count(ev.filter(rel => VIDEO.test(rel)).length, 'recording'),
       count(ev.filter(rel => !IMAGE.test(rel) && !VIDEO.test(rel)).length, 'file')].filter(Boolean).join(', ');
     return `
-      <details class="prow ${esc(i.severity)}">
+      <details class="prow ${esc(i.severity)}" id="${esc(issueAnchor(i))}">
         <summary>
           <span class="pmain"><strong>${esc(title)}</strong>
-            <span class="meta">${[where, CATEGORIES[i.category] || i.category, isLocal(i.ticket) ? '' : i.ticket].filter(Boolean).map(esc).join(' · ')}</span></span>
+            <span class="meta">${[where ? `Found in ${where}` : '', ...[CATEGORIES[i.category] || i.category, isLocal(i.ticket) ? '' : i.ticket].filter(Boolean).map(esc)].filter(Boolean).join(' · ')}</span></span>
           <span class="meta pcount">${esc(proof)}</span>
           <span class="chev" aria-hidden="true"></span>
         </summary>
@@ -310,6 +362,7 @@ function problemsSection(p, dir, CATEGORIES, box, names, issueSkipped) {
             ${i.expected ? `<dt>Expected</dt><dd>${esc(i.expected)}</dd>` : ''}
             ${i.actual ? `<dt>What happened</dt><dd>${esc(i.actual)}</dd>` : ''}
             ${i.steps ? `<dt>How to see it</dt><dd>${esc(i.steps)}</dd>` : ''}
+            ${data.length ? `<dt>Test data</dt><dd>${dataList(data)}</dd>` : ''}
           </dl>
           <div class="evidence">${(i.evidence || []).map(rel => box.thumb(rel, dir, title, 'medium')).join(' ')}</div>
         </div>
@@ -330,7 +383,7 @@ function problemsSection(p, dir, CATEGORIES, box, names, issueSkipped) {
     : '';
   return `
   <section class="card" id="issues"><h2>Problems found <span class="pill">${live.length}</span></h2>
-    ${live.length ? `<p class="meta">Open a problem to see what was expected, what happened and the proof (screenshots, recordings or logs).</p>${cards}` : (waived.length ? '<p class="meta">No open problems. The ones below were set aside by the team.</p>' : '<p class="meta">No problems found so far. Every problem listed here comes with a screenshot or log that shows it.</p>')}${gone}
+    ${live.length ? `<p class="meta">Open a problem to see what was expected, what happened, the test data and the proof. "Found in" opens the journey result it came from.</p>${cards}` : rows.some(r => r.state === 'fail') ? `<p class="meta">${rows.filter(r => r.state === 'fail').length} journey results show a problem that is not written up here yet. Each one is added once QA reviews the result.</p>` : (waived.length ? '<p class="meta">No open problems. The ones below were set aside by the team.</p>' : '<p class="meta">No problems found so far. Every problem listed here comes with a screenshot or log that shows it.</p>')}${gone}
     ${waived.length ? `<details class="aside"><summary class="meta">${waived.length} set aside by the team, not counted</summary><ul class="plain">${waived.map(i => `<li>${esc(split(i).title)}${split(i).where ? ` <span class="meta">${esc(split(i).where)}</span>` : ''}<div class="meta">Why: ${esc(i.waived.reason)}</div></li>`).join('')}</ul></details>` : ''}
     ${skipped ? `<p class="meta">${skipped} more found on skipped journeys are not counted.</p>` : ''}</section>`;
 }
@@ -522,14 +575,16 @@ function statusOf(p, overall, c, rows, open) {
     return { cls: 'warn', title: 'Waiting on you', text: `${open || 'Some'} thing${open === 1 ? '' : 's'} need${open === 1 ? 's' : ''} a decision before this can be accepted.` };
   }
   const pct = total ? Math.round((done / total) * 100) : null;
-  const what = total ? `${done} of ${total} checks done` : `${c.accepted + c.rejected + c.needsHuman} of ${tickets || p.order.length} tickets done`;
+  const what = total ? `${done} of ${total} journey results done` : `${c.accepted + c.rejected + c.needsHuman} of ${tickets || p.order.length} tickets done`;
   return { cls: 'run', title: 'Testing in progress', text: what, pct };
 }
 
 function counters(c, rows) {
   if (rows.length) {
     const n = s => rows.filter(r => r.state === s).length;
-    const list = [['ok', n('pass'), 'Passed'], ['bad', n('fail'), 'Problems'], ['warn', n('blocked'), "Couldn't check"], ['muted', n('none'), 'Not yet']];
+    // These count journey results, not bugs: one result can hold several bugs
+    // and one bug can show in several results, so the words say "results".
+    const list = [['ok', n('pass'), 'Results passed'], ['bad', n('fail'), 'Results with a problem'], ['warn', n('blocked'), "Couldn't check"], ['muted', n('none'), 'Not tested yet']];
     return n('skipped') ? list.concat([['muted', n('skipped'), 'Skipped']]) : list;
   }
   return [['ok', c.accepted, 'Passed'], ['bad', c.rejected, 'Failed'], ['warn', c.needsHuman, 'Needs your decision'], ['run', c.running, 'Testing'], ['muted', c.queued, 'Not started']];
@@ -543,6 +598,9 @@ function render(p, { dir = null, live = false, record = false } = {}) {
   const open = p.needs.map((n, i) => ({ ...n, n: i + 1 })).filter(n => !n.resolved);
   const box = lightboxes();
   const devices = useDevices(dir);
+  // The same count as the Problems found heading: open, with their proof.
+  const bugCount = p.order.reduce((n, k) => n + p.tickets[k].issues.filter(i => !i.waived && !issueSkipped(p.tickets[k], i)
+    && (!dir || ((i.evidence || []).length && i.evidence.every(rel => fs.existsSync(path.join(dir, rel)))))).length, 0);
   const names = journeyNames(p);
   const rows = journeyData(p, dir);
   const status = statusOf(p, overall, c, rows, open.length);
@@ -563,12 +621,12 @@ function render(p, { dir = null, live = false, record = false } = {}) {
     `<section class="status ${status.cls}" id="summary">
       <div><h2>${esc(status.title)}</h2><p>${esc(status.text)}</p>
       ${status.pct != null ? `<div class="bar" role="progressbar" aria-valuenow="${status.pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${status.pct}%"></span></div>` : ''}</div>
-      <div class="counters" aria-label="Totals">${counters(c, rows).map(([cls, v, label]) => `<div class="counter ${cls}"><b>${v}</b>${esc(label)}</div>`).join('')}</div>
+      <div class="counters" aria-label="Totals">${counters(c, rows).map(([cls, v, label]) => `<div class="counter ${cls}"><b>${v}</b>${esc(label)}</div>`).join('')}${rows.length ? `<a class="counter bugs" href="#issues"><b>${bugCount}</b>Bugs written up</a>` : ''}</div>
     </section>`,
     needs,
     now,
-    journeysSection(rows, box, dir),
-    problemsSection(p, dir, CATEGORIES, box, names, issueSkipped),
+    journeysSection(rows, box, dir, problemsByRow(p, issueSkipped), names),
+    problemsSection(p, dir, CATEGORIES, box, names, issueSkipped, rows),
     ticketsSection(p, names),
     languagesSection(p),
     securitySection(p, dir, box),
@@ -615,6 +673,7 @@ ${refresh}
   .counter.bad { background:var(--bad-bg); } .counter.bad b { color:var(--bad); }
   .counter.warn { background:var(--warn-bg); } .counter.warn b { color:var(--warn); }
   .counter.run { background:var(--run-bg); } .counter.run b { color:var(--run); }
+  a.counter.bugs { background:var(--card); border:1px solid var(--line); color:var(--text); text-decoration:none; } a.counter.bugs b { color:var(--bad); } a.counter.bugs:hover { border-color:var(--run); }
   .bar { height:8px; background:var(--none-bg); border-radius:4px; overflow:hidden; max-width:420px; }
   .bar span { display:block; height:100%; background:var(--run); }
   .chip { display:inline-block; white-space:nowrap; font-weight:600; font-size:13px; border-radius:999px; padding:2px 10px; text-decoration:none; }
@@ -665,6 +724,13 @@ ${refresh}
   .mark.fail { color:var(--bad); } .mark.fail::before { background:var(--bad); }
   .mark.blocked { color:var(--warn); } .mark.blocked::before { background:var(--warn); }
   .anote p { margin:0 0 6px; font-size:14px; }
+  .rowfacts { display:grid; gap:8px; padding:10px 14px; border-bottom:1px solid var(--line); background:var(--bg); font-size:14px; }
+  dl.tdata { display:flex; flex-wrap:wrap; gap:6px; margin:4px 0 0; }
+  dl.tdata > div { display:flex; gap:6px; border:1px solid var(--line); border-radius:8px; padding:2px 8px; background:var(--card); }
+  dl.tdata dt { color:var(--muted); margin:0; } dl.tdata dd { margin:0; font-weight:600; }
+  .found ul { list-style:none; margin:4px 0 0; padding:0; display:grid; gap:4px; }
+  .found a, .pmain a { color:var(--run); text-decoration:none; } .found a:hover, .pmain a:hover { text-decoration:underline; }
+  .flash { outline:3px solid var(--run); outline-offset:2px; transition:outline-color 1.4s; }
   details.pgroup { margin-top:14px; }
   details.pgroup > summary { display:flex; gap:10px; align-items:center; padding:6px 0; }
   details.pgroup > summary .sev { font-size:13px; }
@@ -733,9 +799,31 @@ ${refresh}
   ${body}
   <p class="meta">${p.status === 'done' ? 'Testing finished. The full report is report.md in this folder.' : 'Results are final only when testing finishes.'} Nothing is posted to Jira from this page.</p>
   ${box.html()}
+<script>
+// Links between a journey result and its problems open the closed sections
+// on the way, and survive the page's own refresh through the address hash.
+(function () {
+  function openTo(hash) {
+    var el = hash && hash.length > 1 && document.getElementById(hash.slice(1));
+    if (!el) return;
+    for (var d = el; d; d = d.parentElement) if (d.tagName === 'DETAILS') d.open = true;
+    el.scrollIntoView({ block: 'start' });
+    el.classList.add('flash');
+    setTimeout(function () { el.classList.remove('flash'); }, 1600);
+  }
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('a[href^="#row-"], a[href^="#issue-"]');
+    if (!a) return;
+    e.preventDefault();
+    history.replaceState(null, '', a.getAttribute('href'));
+    openTo(a.getAttribute('href'));
+  });
+  openTo(location.hash);
+})();
+</script>
 </main></body>
 </html>
 `;
 }
 
-module.exports = { render, esc, href, collectShots, humanize, language, place, platform, testedOn, useDevices, deviceLine, when, journeyData, journeyNames, issueParts, statusOf, counters, STATUS, SEVERITY, AXIS, IMAGE, VIDEO, isLocal };
+module.exports = { issueRow, rowData, render, esc, href, collectShots, humanize, language, place, platform, testedOn, useDevices, deviceLine, when, journeyData, journeyNames, issueParts, statusOf, counters, STATUS, SEVERITY, AXIS, IMAGE, VIDEO, isLocal };

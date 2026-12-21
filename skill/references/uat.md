@@ -316,6 +316,8 @@ section 3. Keep the ticket criteria, build checks and defect evidence rules.
   "business": {"status":"pass","evidence":["cart.png","confirmation.png"]},
   "ui": {"status":"pass","evidence":["recording.mp4"]},
   "analytics": {"log":"events/checkout.log"},
+  "testData": {"Account":"qa1@example.com","Product":"Glass set, code X","Address":"Riyadh, short address ABCD1234","Payment":"Sandbox Visa"},
+  "path": ["Home","Product","Cart","Checkout","Confirmation"],
   "values": {
     "product":{"sku":"X"},
     "cart":{"sku":"X","price":10000,"quantity":2,"shipping":0,"discount":2000,"total":18000},
@@ -324,6 +326,13 @@ section 3. Keep the ticket criteria, build checks and defect evidence rules.
 }
 ```
 
+   `testData` (optional, up to 12 short label/value pairs) is what a person
+   needs to repeat the row: account (email only), product and code, address,
+   payment type, coupon, order number. Keys that look like secrets
+   (password, token, CVV, PIN, OTP) are dropped. `path` (optional) lists the
+   screens visited. The dashboard shows both above the row's results and in
+   every problem found on that row, so keep the notes to the result itself:
+   one plain sentence per axis, such as "Tamara shows 4 x 97.40 for SAR 333".
 4. Run `node qc/uat.js observe KEY --file row.json` per row. Use pass, fail
    or blocked with a note for business and UI. Each evidence file proves one
    row: a screenshot or log already used by another row is refused. An
