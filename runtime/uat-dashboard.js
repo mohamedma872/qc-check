@@ -237,8 +237,10 @@ function issueParts(i, names) {
   const m = ROW.exec(i.title || '');
   const [id, plat, loc] = m ? [m[1], m[2], m[3]] : String(i.row || '').split(':');
   const title = m ? i.title.slice(m[0].length) : String(i.title || '');
+  const journey = plat ? `${names[id] || id}` : '';
+  const at = plat ? place(plat, loc) : '';
   return { title: humanize(title.charAt(0).toUpperCase() + title.slice(1), names),
-    where: [plat ? `${names[id] || id}` : '', plat ? place(plat, loc) : ''].filter(Boolean).join(' · ') };
+    where: [journey, at].filter(Boolean).join(' · '), journey, place: at };
 }
 
 function problemsSection(p, dir, CATEGORIES, box, names, issueSkipped) {
