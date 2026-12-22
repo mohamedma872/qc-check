@@ -306,6 +306,16 @@ node qc/uat.js serve        # opens on http://127.0.0.1:4780
 
 Or open `dashboard.html` in the batch folder, which refreshes on its own.
 
+For a run with journeys, the dashboard opens with the release answer: **Can we
+release?** in one line, one progress bar of checks (a check is one journey, on
+one phone, in one language: OK, with a problem, couldn't check, not yet), the
+bugs by what they mean for the release (Blocks release, Must fix, Minor) and
+**Fix first**. A bug seen on several phones or languages counts once there:
+the same journey and titles sharing most of their words. Below it, the
+**Journey map** shows every journey against every phone and language, one
+square per check with its bug count. Filter it (With bugs, Couldn't check, Key
+journeys) and choose a square to see that check in the side panel.
+
 ### Languages and right to left
 
 List the app's languages in `qc.uat.json`, the main one first:
