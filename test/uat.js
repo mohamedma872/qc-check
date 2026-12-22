@@ -1013,6 +1013,35 @@ test('the language scan finds untranslated text, raw keys, cut-off text and a la
   assert.deepStrictEqual(localeScan.languagesOf({ uat: {}, cfg: { project: { locales: ['en', 'ar'], rtlLocales: [] } } }).rtl, ['ar']);
 });
 
+test('the language scan reads Flutter labels on Android from content-desc', () => {
+  // Flutter leaves text empty and puts the words in content-desc; a parent's
+  // label holds its children's lines, and the same label shows up again in a child.
+  const node = (desc, b, pkg = 'com.example.shop', cls = 'android.view.View') =>
+    `<${cls} index="0" package="${pkg}" class="${cls}" text="" resource-id="" content-desc="${desc}" bounds="${b}" displayed="true" />`;
+  const xml = `<?xml version="1.0" encoding="UTF-8"?><hierarchy index="0" class="hierarchy" rotation="0" width="1080" height="2400">
+<android.widget.FrameLayout index="0" package="com.example.shop" class="android.widget.FrameLayout" text="" bounds="[0,0][1080,2400]">
+${node('مرحبًا!', '[600,100][1000,180]')}
+${node('تسجيل الدخول&#10;nice.user.login.continue.with.text', '[40,300][1040,700]')}
+${node('nice.user.login.continue.with.text', '[100,600][980,680]')}
+${node('IN STOCK', '[100,800][400,860]')}
+${node('DIBEK7H8EDITED', '[600,800][1000,860]', 'com.example.shop', 'android.widget.Button')}
+${node('قائمة الأمنيات', '[700,1000][1000,1100]')}
+${node('4', '[950,990][1010,1040]')}
+${node('Allow Shop to send you notifications?', '[40,1500][1040,1600]', 'com.google.android.permissioncontroller')}
+${node('Allow', '[40,1700][500,1800]', 'com.android.permissioncontroller', 'android.widget.Button')}
+</android.widget.FrameLayout></hierarchy>`;
+  const tree = localeScan.parseTree(xml);
+  assert.strictEqual(tree.elements.find(e => e.desc === 'IN STOCK').text, 'IN STOCK', 'content-desc is the text when text is empty');
+  assert.ok(tree.elements.find(e => e.desc === 'IN STOCK').fromDesc);
+  assert.ok(!tree.elements.some(e => /notifications|^Allow$/.test(e.text)), 'system dialogs follow the phone language: left out');
+  const r = localeScan.check({ xml, locale: 'ar' });
+  const by = rule => r.findings.filter(f => f.rule === rule).map(f => f.text);
+  assert.deepStrictEqual(by('raw-key'), ['nice.user.login.continue.with.text'], 'one line of a merged label, reported once');
+  assert.deepStrictEqual(by('untranslated'), ['IN STOCK'], 'a code is not words to translate');
+  assert.deepStrictEqual(by('overlap'), [], 'a count badge on its label is not an overlap');
+  assert.ok(r.texts > 0);
+});
+
 test('a batch with two languages needs a check in each one, and reports them per ticket', () => {
   const { host, batch } = makeHost();
   fs.writeFileSync(path.join(host, 'qc.uat.json'), JSON.stringify({ languages: { locales: ['en', 'ar'], switch: 'Profile > Language', keepAsIs: ['Example Shop'] } }));

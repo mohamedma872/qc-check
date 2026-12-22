@@ -351,6 +351,14 @@ compared with the same screen in the main language, lists:
   of each other.
 - **Mixed digits:** 0-9 and Arabic-Indic digits on the same screen.
 
+On Android, Flutter apps put their text in `content-desc`, not `text`, and a
+button's label often holds its children's lines. The scan reads
+`content-desc` when `text` is empty, judges each line of a label on its own,
+and lists the same text once. It ignores order and coupon codes, count badges
+over icons, and system dialogs (permission prompts, the keyboard). Flutter
+gives no resource ids, so on Android the mirroring and same-text comparisons
+against the main language find nothing; look at the screenshots for those.
+
 The scan only points at what to look at. The agent confirms each one on the
 screenshot before recording an issue in the **Language and right to left**
 category, with the screenshot and the scan's JSON as evidence. Dates, prices
