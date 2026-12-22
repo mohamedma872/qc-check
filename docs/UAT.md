@@ -503,6 +503,11 @@ screenshot at most once, and to let `funnel.js` read the event logs. You can
 help by keeping batches to the tickets of one release and by filling in every
 required item first, so the agent doesn't stop to ask.
 
+Journeys that don't change between releases can run with no agent at all:
+write them once as fixed scripts (`qc.scripts/`) and replay them with
+`node qc/uat-script.js run all --platform android --locale en --row`. The rows
+they write are recorded like any other. See [Fixed journey scripts](SCRIPTS.md).
+
 ## Troubleshooting
 
 | You see | What to do |
