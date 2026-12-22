@@ -75,6 +75,8 @@ function decode(s) {
     .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 }
 
+const SYSTEM_PACKAGE = /^(?:android|com\.android\.[\w.]+|com\.google\.android\.(?:permissioncontroller|packageinstaller|inputmethod[\w.]*))$/;
+
 // Appium page source (UiAutomator2 or XCUITest) -> { platform, width, elements }
 function parseTree(xml) {
   const ios = /XCUIElementType/.test(xml);
@@ -112,7 +114,14 @@ function parseTree(xml) {
       const box = [+b[1], +b[2], +b[3], +b[4]];
       width = Math.max(width, box[2]);
       if (attr(s, 'visible-to-user') === 'false' || attr(s, 'displayed') === 'false') continue;
-      elements.push({ type: (attr(s, 'class') || 'node').split('.').pop(), id: attr(s, 'resource-id'), text: attr(s, 'text') || '', desc: attr(s, 'content-desc'), box });
+      // System dialogs over the app (permission prompts, the status bar)
+      // follow the phone's language, not the app's.
+      if (SYSTEM_PACKAGE.test(attr(s, 'package'))) continue;
+      // Flutter (and other cross-platform toolkits) put a label's words in
+      // content-desc and leave text empty, so that is the visible text too.
+      const text = attr(s, 'text');
+      const desc = attr(s, 'content-desc');
+      elements.push({ type: (attr(s, 'class') || 'node').split('.').pop(), id: attr(s, 'resource-id'), text: text || desc || '', desc, ...(!text && desc ? { fromDesc: true } : {}), box });
     }
   }
   return { platform: ios ? 'ios' : 'android', width, elements: elements.filter(e => e.box[2] > e.box[0] && e.box[3] > e.box[1]) };
@@ -151,8 +160,14 @@ function keptAsIs(text, keep) {
 // Text that a translator should have changed: Latin words with none of the
 // language's own letters, ignoring brand names in keepAsIs, codes and short
 // all-capital abbreviations.
+// A code, not words: one capitals-and-digits token with a digit (a coupon,
+// order or product code).
+const CODE = /^(?=[A-Z0-9-]*\d)[A-Z0-9-]{4,}$/;
+// A count badge: a short number sitting on its icon or label.
+const BADGE = /^\d{1,3}\+?$/;
+
 function looksUntranslated(text, script, keep) {
-  if (!script || !LATIN_WORD.test(text) || script.test(text) || keptAsIs(text, keep)) return false;
+  if (!script || !LATIN_WORD.test(text) || script.test(text) || keptAsIs(text, keep) || CODE.test(text.trim())) return false;
   if (NOT_A_KEY.test(text)) return false;
   const words = text.match(/[A-Za-z]+/g) || [];
   return words.some(w => w.length > 4 || (w.length > 1 && w !== w.toUpperCase()));
@@ -164,16 +179,27 @@ function check({ xml, locale, baseXml, keepAsIs = [], screen = '' }) {
   const rtl = isRtl(locale);
   const script = scriptOf(locale);
   const findings = [];
-  const add = (rule, level, e, detail) => findings.push({ rule, level, text: (e && (e.text || e.desc)) || '', id: (e && e.id) || '', detail });
+  // One finding per rule and text: a Flutter label also shows up merged into
+  // its parent's label, and the same words must not be reported twice.
+  const seenFinding = new Set();
+  const add = (rule, level, e, detail, line) => {
+    const text = line || (e && (e.text || e.desc)) || '';
+    const key = `${rule}|${text}|${detail}`;
+    if (seenFinding.has(key)) return;
+    seenFinding.add(key);
+    findings.push({ rule, level, text, id: (e && e.id) || '', detail });
+  };
   const texts = tree.elements.filter(e => e.text && e.text.trim());
 
   for (const e of texts) {
-    const t = e.text.trim();
-    if (BROKEN.test(t)) add('broken-text', 'fail', e, 'the screen shows a programming value instead of text');
-    else if (PLACEHOLDER.test(t)) add('placeholder', 'fail', e, 'a placeholder was not filled in');
-    else if (RAW_KEY.test(t) && !NOT_A_KEY.test(t) && !keptAsIs(t, keepAsIs)) add('raw-key', 'fail', e, 'looks like a translation key, not text');
-    else if (looksUntranslated(t, script, keepAsIs)) add('untranslated', 'warn', e, `no ${lang(locale)} letters in this text`);
-    if (CUT.test(t)) add('cut-off', 'warn', e, 'the text ends in an ellipsis: check it is not cut off');
+    // A merged label holds one line per child: each line is judged alone.
+    for (const t of e.text.split(/\n+/).map(x => x.trim()).filter(Boolean)) {
+      if (BROKEN.test(t)) add('broken-text', 'fail', e, 'the screen shows a programming value instead of text', t);
+      else if (PLACEHOLDER.test(t)) add('placeholder', 'fail', e, 'a placeholder was not filled in', t);
+      else if (RAW_KEY.test(t) && !NOT_A_KEY.test(t) && !keptAsIs(t, keepAsIs)) add('raw-key', 'fail', e, 'looks like a translation key, not text', t);
+      else if (looksUntranslated(t, script, keepAsIs)) add('untranslated', 'warn', e, `no ${lang(locale)} letters in this text`, t);
+      if (CUT.test(t)) add('cut-off', 'warn', e, 'the text ends in an ellipsis: check it is not cut off', t);
+    }
   }
 
   // Text on text: two labels whose boxes overlap, where neither holds the other.
@@ -181,6 +207,7 @@ function check({ xml, locale, baseXml, keepAsIs = [], screen = '' }) {
     for (let j = i + 1; j < texts.length; j++) {
       const a = texts[i].box; const b = texts[j].box;
       if (contains(a, b) || contains(b, a)) continue;
+      if (BADGE.test(texts[i].text.trim()) || BADGE.test(texts[j].text.trim())) continue;
       if (overlap(a, b) > 0.3) add('overlap', 'warn', texts[i], `overlaps "${texts[j].text.slice(0, 60)}"`);
     }
   }

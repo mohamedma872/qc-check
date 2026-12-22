@@ -195,6 +195,10 @@ main language, then in each other language walk the ticket's screens once:
 
 Scan findings are candidates, not issues: no screenshot, no issue. Names in
 `languages.keepAsIs` stay as they are.
+On Android the scan reads Flutter labels from `content-desc`, one line at a
+time, and skips codes, count badges and system dialogs. Without resource ids it
+cannot compare against the main language there, so check mirroring on the
+screenshot.
 
 ## 5. Issues and people
 
