@@ -139,8 +139,13 @@ function artifactPath(kind, name, ext) {
   }
 
   const dir = run.sub[kind];
-  const taken = fs.readdirSync(dir).filter(f => /^\d{3}-/.test(f)).length;
-  return path.join(dir, `${String(taken + 1).padStart(3, '0')}-${slug}.${ext}`);
+  // The next number after the highest one: counting files would stop at 999
+  // (a 4-digit prefix is not counted) and reuse numbers after a deletion.
+  const highest = fs.readdirSync(dir).reduce((max, f) => {
+    const m = /^(\d{3,})-/.exec(f);
+    return m ? Math.max(max, Number(m[1])) : max;
+  }, 0);
+  return path.join(dir, `${String(highest + 1).padStart(3, '0')}-${slug}.${ext}`);
 }
 
 // ------------------------------------------------------------------ summary
