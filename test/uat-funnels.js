@@ -275,6 +275,34 @@ try {
   assert.equal(androidRow().details.ui.report.summary, 'Looks fine');
   assert.equal(androidRow().details.business.status, statusBefore, 'write-ups never changes a result');
   assert.equal(F.cleanReport({ summary: 'no results' }), null, 'a report needs expected and actual');
+  // Exports carry the write-ups: report.md has every one (problems first), the
+  // tracker draft only what failed, and the summary the steps of each serious
+  // problem, without rule ids. Checked on an in-memory copy where the row failed.
+  {
+    const fp = JSON.parse(fs.readFileSync(path.join(dir,'progress.json')));
+    const ft = fp.tickets[key];
+    const frow = ft.flowPlan.find(r => r.platform === 'android');
+    frow.details.business.status = 'fail';
+    write('bug2.json',{ok:true});
+    ft.issues.push({ id:'I90', title:'checkout:android:en: pays twice', category:'ui', severity:'major', evidence:['bug2.json'] });
+    const mdOut = U.buildReport(dir, fp).markdown;
+    assert.match(mdOut, /## Write-ups/);
+    assert.match(mdOut, /### LOCAL_FLOW checkout:android:en · How it works: Problem\n\n\*\*Rewritten\*\*/);
+    assert.match(mdOut, /\*Run 1\*\n\n1\. Tap `Pay`/);
+    assert.match(mdOut, /\| ABC-1 \| Pass \| pays \|/);
+    assert.ok(mdOut.indexOf('**Rewritten**') < mdOut.indexOf('**Looks fine**'), 'problems come before passes');
+    const draft = U.jiraDraft(fp, ft);
+    assert.match(draft, /Write-ups:[\s\S]*\*\*Rewritten\*\*/);
+    assert.ok(!draft.includes('Looks fine'), 'a draft carries only what failed');
+    // The problem is a ui one, but the row's look passed: the failed business write-up explains it.
+    assert.equal(F.issueReport(frow, 'ui').axis, 'business');
+    assert.equal(F.issueReport({ details: { business: { status: 'pass', report: {} } } }, 'functional'), null, 'a passing write-up never stands for a problem');
+    const sumHtml = require('../runtime/uat-export').summary(fp, dir);
+    const art = sumHtml.slice(sumHtml.indexOf('<article'), sumHtml.indexOf('</article>'));
+    assert.match(art, /<dt>Before you start<\/dt><dd><ul><li>Signed in<\/li>/);
+    assert.match(art, /<li class="grp">Run 1<\/li><li value="1">Tap (&quot;|")Pay(&quot;|")<\/li>/);
+    assert.ok(!art.includes('ABC-1'), 'the summary carries no rule ids');
+  }
   assert.throws(() => cmd('publish',key,'--yes'),/cannot publish/);
   fs.unlinkSync(path.join(dir,'ios.log'));
   assert.equal(report().tickets[0].verdict,'NEEDS HUMAN');

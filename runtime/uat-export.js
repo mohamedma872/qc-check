@@ -5,7 +5,8 @@
 //   summary (for product)  one self-contained HTML file: the verdict, what
 //                          needs a decision, every journey on every phone and
 //                          language, and the serious problems with one
-//                          screenshot each, built into the file. It opens
+//                          screenshot each and the steps to see them again
+//                          (from the row's write-up), built into the file. It opens
 //                          anywhere, mails as one attachment and prints to
 //                          PDF. No ids, logs or file names.
 //   qa (for QA)            a zip with the full dashboard as index.html, the
@@ -21,6 +22,7 @@ const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const D = require('./uat-dashboard.js');
+const flows = require('./uat-funnels.js');
 
 const { esc } = D;
 const MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg' };
@@ -42,6 +44,21 @@ function embed(dir, rel) {
 
 
 // ------------------------------------------------------------------ summary
+
+// How to see a problem again, from the write-up of the row it was found on:
+// its preconditions and numbered steps. Rule and ticket references stay in the
+// QA export; the summary carries no ids.
+function reproduce(rep) {
+  if (!rep) return '';
+  const text = s => esc(String(s).replace(/`([^`]+)`/g, '"$1"'));
+  const before = (rep.preconditions || []).length
+    ? `<dt>Before you start</dt><dd><ul>${rep.preconditions.map(x => `<li>${text(x)}</li>`).join('')}</ul></dd>` : '';
+  const steps = (rep.steps || []).filter(x => typeof x === 'string');
+  // Numbers run on across groups; a group heading takes no number.
+  let n = 0;
+  const list = steps.length ? `<dt>Steps</dt><dd><ol>${rep.steps.map(x => (typeof x === 'string' ? `<li value="${n += 1}">${text(x)}</li>` : `<li class="grp">${text(x.group)}</li>`)).join('')}</ol></dd>` : '';
+  return before + list;
+}
 
 function summary(p, dir) {
   // eslint-disable-next-line global-require
@@ -65,7 +82,9 @@ function summary(p, dir) {
       if (issueSkipped(p.tickets[k], i)) { skippedIssues += 1; continue; }
       if (!(i.evidence || []).length || !i.evidence.every(rel => fs.existsSync(path.join(dir, rel)))) continue;
       const row = rows.find(r => r.ticket.key === k && r.key === D.issueRow(i));
-      issues.push({ ...i, ticket: k, ...D.issueParts(i, names), data: row ? D.rowData(row) : [] });
+      const planned = (p.tickets[k].flowPlan || []).find(r => r.key === D.issueRow(i));
+      const writeUp = flows.issueReport(planned, i.category);
+      issues.push({ ...i, ticket: k, ...D.issueParts(i, names), data: row ? D.rowData(row) : [], writeUp: writeUp && writeUp.report });
     }
   }
   const bySev = sev => issues.filter(i => i.severity === sev);
@@ -103,7 +122,7 @@ function summary(p, dir) {
     <div class="ptext">
       <h3>${esc(i.title)}</h3>
       <div class="meta">${[i.where, CATEGORIES[i.category] || i.category, D.isLocal(i.ticket) ? '' : i.ticket].filter(Boolean).map(esc).join(' · ')}</div>
-      <dl>${i.expected ? `<dt>Expected</dt><dd>${esc(i.expected)}</dd>` : ''}${i.actual ? `<dt>What happened</dt><dd>${esc(i.actual)}</dd>` : ''}${i.data.length ? `<dt>Test data</dt><dd>${esc(i.data.map(([k, v]) => `${k}: ${v}`).join(' · '))}</dd>` : ''}</dl>
+      <dl>${i.expected ? `<dt>Expected</dt><dd>${esc(i.expected)}</dd>` : ''}${i.actual ? `<dt>What happened</dt><dd>${esc(i.actual)}</dd>` : ''}${i.data.length ? `<dt>Test data</dt><dd>${esc(i.data.map(([k, v]) => `${k}: ${v}`).join(' · '))}</dd>` : ''}${reproduce(i.writeUp)}</dl>
     </div>
     ${shot ? `<img src="${shot}" alt="Screenshot: ${esc(i.title)}">` : ''}
   </article>`;
@@ -163,6 +182,8 @@ function summary(p, dir) {
   .problem img { width:150px; border:1px solid #e1e4e9; border-radius:6px; }
   .problem dl { display:grid; grid-template-columns:110px minmax(0,1fr); gap:4px 10px; margin:8px 0 0; }
   .problem dt { color:#5d6672; font-size:12.5px; } .problem dd { margin:0; }
+  .problem dd ul, .problem dd ol { margin:0; padding-left:18px; } .problem dd li { margin:1px 0; }
+  .problem dd li.grp { list-style:none; margin:6px 0 2px -18px; font-weight:600; font-size:12.5px; color:#5d6672; }
   table.minor { margin-top:4px; } table.minor td { padding:6px 8px; }
   table.minor .place { width:1%; white-space:nowrap; color:#5d6672; font-size:12.5px; }
   table.minor tr.grp th { border-top:0; padding:16px 8px 4px; font-size:13.5px; color:#16191d; }

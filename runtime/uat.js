@@ -408,6 +408,25 @@ function links(list) {
   return (list || []).map(rel => `[${path.basename(rel)}](${encodeURI(rel)})`).join(', ');
 }
 
+const AXIS_NAMES = { business: 'How it works', ui: 'How it looks' };
+const STATUS_WORDS = { pass: 'OK', fail: 'Problem', blocked: "Couldn't check" };
+
+// The rows of a ticket that carry a write-up, one entry per axis: problems,
+// then what could not be checked, then what passed, each in plan order.
+function writeUpsOf(t, statuses = ['fail', 'blocked', 'pass']) {
+  const out = [];
+  for (const status of statuses) {
+    for (const r of t.flowPlan || []) {
+      if (r.skipped) continue;
+      for (const axis of Object.keys(AXIS_NAMES)) {
+        const d = (r.details || {})[axis];
+        if (d && d.report && d.status === status) out.push({ ticket: t.key, key: r.key, axis, status, report: d.report });
+      }
+    }
+  }
+  return out;
+}
+
 function buildReport(dir, p) {
   const issues = [];
   const dropped = [];
@@ -518,6 +537,11 @@ function buildReport(dir, p) {
     for (const r of json.funnels) out.push('| ' + [r.ticket, r.key, r.business, r.analytics, r.ui, r.verdict, r.differences.join(', ')].map(md).join(' | ') + ' |');
     out.push('');
   }
+  const writeUps = p.order.flatMap(k => writeUpsOf(p.tickets[k]));
+  if (writeUps.length) {
+    out.push('## Write-ups', '', 'Each result written up like a tracker issue, problems first.', '');
+    for (const w of writeUps) out.push(...flows.reportMarkdown(w.report, `### ${w.ticket} ${w.key} · ${AXIS_NAMES[w.axis]}: ${STATUS_WORDS[w.status] || w.status}`));
+  }
   return { markdown: `${out.join('\n')}\n`, json };
 }
 
@@ -560,6 +584,12 @@ function jiraDraft(p, t) {
   if (live.length) {
     lines.push('', 'Issues:');
     for (const i of live) lines.push(`- [${i.severity}] ${i.title} (${CATEGORIES[i.category] || i.category}). Evidence: ${(i.evidence || []).join(', ')}`);
+  }
+  // Only what failed or could not be checked: a draft is for acting on.
+  const writeUps = writeUpsOf(t, ['fail', 'blocked']);
+  if (writeUps.length) {
+    lines.push('', 'Write-ups:', '');
+    for (const w of writeUps) lines.push(...flows.reportMarkdown(w.report, `#### ${w.key} · ${AXIS_NAMES[w.axis]}: ${STATUS_WORDS[w.status]}`));
   }
   lines.push('', `Batch ${p.batch} on ${p.env || '?'}. Evidence is in the batch folder and attached where uploaded.`);
   return `${lines.join('\n')}\n`;

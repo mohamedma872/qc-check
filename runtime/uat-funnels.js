@@ -202,6 +202,54 @@ function cleanReport(r) {
   return out;
 }
 
+// A write-up as Markdown lines, in the order of the dashboard view: summary,
+// preconditions, numbered steps (numbers run on across groups), expected and
+// actual result, rules checked, links and cleanup. `heading` goes first when
+// given. Used by report.md, the tracker drafts and anything else that is text.
+const RULE_WORD = { pass: 'Pass', fail: 'Fail', question: 'Question', note: 'Note' };
+function reportMarkdown(rep, heading = '') {
+  if (!rep) return [];
+  const cell = s => String(s == null ? '' : s).replace(/\|/g, '\\|').replace(/\n/g, ' ');
+  const out = [];
+  if (heading) out.push(heading, '');
+  out.push(`**${rep.summary}**`, '');
+  const list = (title, items) => { if ((items || []).length) out.push(`${title}:`, '', ...items.map(x => `- ${x}`), ''); };
+  list('Preconditions', rep.preconditions);
+  if ((rep.steps || []).length) {
+    out.push('Steps to reproduce:', '');
+    let n = 0;
+    for (const s of rep.steps) {
+      if (typeof s === 'string') out.push(`${n += 1}. ${s}`);
+      else out.push('', `*${s.group}*`, '');
+    }
+    out.push('');
+  }
+  list('Expected result', rep.expected);
+  list('Actual result', rep.actual);
+  if ((rep.rules || []).length) {
+    out.push('Rules checked:', '', '| Rule | Result | What was checked |', '|---|---|---|');
+    for (const r of rep.rules) out.push(`| ${cell(r.ref)} | ${RULE_WORD[r.status] || 'Note'} | ${cell(r.text)} |`);
+    out.push('');
+  }
+  list('Linked', rep.links);
+  if (rep.cleanup) out.push(`Cleanup: ${rep.cleanup}`, '');
+  return out;
+}
+
+// The write-up that explains a problem found on a row: the axis that matches
+// the problem's category first, then the other one, and only from an axis that
+// failed or was blocked, so a passing write-up never stands for a problem.
+const LOOK_CATEGORIES = ['ui', 'localization', 'accessibility'];
+function issueReport(row, category) {
+  if (!row || !row.details) return null;
+  const order = LOOK_CATEGORIES.includes(category) ? ['ui', 'business'] : ['business', 'ui'];
+  for (const axis of order) {
+    const d = row.details[axis];
+    if (d && d.report && ['fail', 'blocked'].includes(d.status)) return { axis, report: d.report };
+  }
+  return null;
+}
+
 function record(dir, t, row, f, data, evidence, tokens = {}, capturedAt = '', batch = [], apps = projectApps()) {
   const at = String(data.capturedAt || capturedAt || '');
   requireValue(!data.capturedAt || !Number.isNaN(Date.parse(data.capturedAt)), 'capturedAt must be an ISO time');
@@ -316,4 +364,4 @@ function compare(rows, defs) {
   }
   return issues;
 }
-module.exports = { cleanReport, PLATFORMS, PRIORITIES, NOT_JUDGED, judgedAxes, catalog, select, previous, plan, applies, platformsFor, business, record, rows, compare, testData, screenPath };
+module.exports = { cleanReport, reportMarkdown, issueReport, PLATFORMS, PRIORITIES, NOT_JUDGED, judgedAxes, catalog, select, previous, plan, applies, platformsFor, business, record, rows, compare, testData, screenPath };
