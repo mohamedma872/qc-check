@@ -350,6 +350,32 @@ the in-app viewer with every SDK, or use the QC tap).
    screens visited. The dashboard shows both above the row's results and in
    every problem found on that row, so keep the notes to the result itself:
    one plain sentence per axis, such as "Tamara shows 4 x 97.40 for SAR 333".
+
+   Also write each judged axis (`business`, `ui`) up like a Jira issue in a
+   `report` block. The dashboard shows it as summary, preconditions,
+   numbered steps, expected vs actual, rules checked and attachments:
+
+```json
+"business": {"status":"fail","note":"...","evidence":["..."],
+  "report":{
+    "summary":"Header city Riyadh is not applied after a pickup store in another city",
+    "preconditions":["Signed in, English, header city Riyadh","Cart: X x1, Home Delivery (fee 10)"],
+    "steps":[{"group":"Run 1"},"In the cart, tap Click & Collect: store `Collect from A` is preselected.","Choose Riyadh in the header, then open the cart."],
+    "expected":["The cart uses Riyadh: fee 10 and Riyadh's delivery date."],
+    "actual":["The header says RIYADH, but the cart keeps the other city's fee (17) and date."],
+    "rules":[{"ref":"ABC-859","status":"fail","text":"A city change updates the cart"}],
+    "links":["Same bug on the other platform"],
+    "cleanup":"City set back to Riyadh."}}
+```
+
+   `summary` (one sentence: what is wrong, what works, or what blocked it),
+   `expected` and `actual` are required; the rest is optional. Steps are
+   one user action each and are numbered on the dashboard; `{"group": ...}`
+   starts a sub-heading (Run 1, Guest, EN). Rule `status` is pass, fail,
+   question or note. Quote screen text in `backticks`. Name accounts by
+   role or by the email already in `testData`; never a password, OTP or a
+   full card number. To rewrite write-ups after observing, edit the row
+   files and run `node qc/uat.js write-ups`; no result changes.
 4. Run `node qc/uat.js observe KEY --file row.json` per row. Use pass, fail
    or blocked with a note for business and UI. Each evidence file proves one
    row: a screenshot or log already used by another row is refused. An

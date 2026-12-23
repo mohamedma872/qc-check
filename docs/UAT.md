@@ -421,6 +421,20 @@ run id, so an older run is never overwritten.
 The overall result in `report.md` is **PASS** when every ticket is accepted,
 **FAIL** when any ticket is rejected, and **BLOCKED** otherwise.
 
+### Each result, written up like a Jira issue
+
+On the dashboard, each journey's "How it works" and "How it looks" result
+reads like an issue: a one-line summary, preconditions, numbered steps to
+reproduce, the expected and the actual result side by side, the rules
+checked (pass, fail, question), linked issues, the cleanup and the
+screenshots as attachments. The tester's original note is kept under it.
+
+The write-up is the `report` block of each row (see the agent instructions,
+`skill/references/uat.md`). Fixed scripts write one from their own checks.
+To add or rewrite write-ups after a batch, edit `report` in the row files
+and run `node qc/uat.js write-ups`: it copies them into the batch without
+observing again, so no result changes.
+
 ### Optional: security scan with MobSF
 
 [MobSF](https://github.com/MobSF/Mobile-Security-Framework-MobSF) (Mobile

@@ -267,13 +267,39 @@ function rowFacts(r, found, names) {
   return `<div class="rowfacts">${data.length ? `<div><span class="meta">Test data</span>${dataList(data)}</div>` : ''}${pathLine}${probs}</div>`;
 }
 
+// A row axis's write-up in issue form (Jira style): summary, preconditions,
+// numbered steps, expected and actual result side by side, rules checked,
+// links and cleanup. Text in `backticks` is text quoted from the screen.
+const RULE_MARK = { pass: ['Pass', 'pass'], fail: ['Fail', 'fail'], question: ['Question', 'blocked'], note: ['Note', 'na'] };
+function reportBlock(rep, state, attachments, note) {
+  const inline = t => esc(t).replace(/`([^`]{1,200})`/g, '<q>$1</q>');
+  const list = a => `<ul>${a.map(x => `<li>${inline(x)}</li>`).join('')}</ul>`;
+  const sec = (title, body) => (body ? `<h5>${title}</h5>${body}` : '');
+  let n = 0;
+  const steps = (rep.steps || []).length ? `<ol class="rsteps">${rep.steps.map(s => (typeof s === 'object'
+    ? `<li class="grp">${esc(s.group)}</li>` : `<li><span class="num">${++n}</span><span>${inline(s)}</span></li>`)).join('')}</ol>` : '';
+  const rules = (rep.rules || []).length ? `<table class="rrules">${rep.rules.map(r => `<tr><td class="ref">${esc(r.ref)}</td><td><span class="mark ${RULE_MARK[r.status][1]}">${RULE_MARK[r.status][0]}</span></td><td>${inline(r.text)}</td></tr>`).join('')}</table>` : '';
+  const act = state === 'pass' ? 'ok' : state === 'fail' ? 'bad' : 'warn';
+  return `<div class="report">
+    <p class="rsum">${inline(rep.summary)}</p>
+    ${sec('Preconditions', (rep.preconditions || []).length && list(rep.preconditions))}
+    ${sec('Steps to reproduce', steps)}
+    <div class="rea"><div class="rexp"><h5>Expected result</h5>${list(rep.expected)}</div><div class="ract ${act}"><h5>Actual result</h5>${list(rep.actual)}</div></div>
+    ${sec('Rules checked', rules)}
+    ${sec('Linked', (rep.links || []).length && list(rep.links))}
+    ${sec('Cleanup', rep.cleanup && `<p>${inline(rep.cleanup)}</p>`)}
+    ${attachments ? `<h5>Attachments</h5>${attachments}` : ''}
+    ${note ? `<details class="rnote"><summary>Tester's note</summary><p>${esc(note)}</p></details>` : ''}
+  </div>`;
+}
+
 // One check's detail: what a square of the journey map opens in the side
 // panel (and what "Found in" links to).
 function checkPanel(r, j, box, dir, found, names) {
   const steps = (j.def.journey || []).map(s => esc(typeof s === 'string' ? s : JSON.stringify(s)));
   return `
       <section class="place cellpanel ${r.state}" id="row-${esc(rowId(r))}">
-        <header><span><strong>${esc(j.def.name || j.id)}</strong> <span class="meta">${esc(rowPlace(r))}</span></span><span class="chip ${r.state}">${STATUS[r.state]}</span></header>
+        <header><span><strong>${esc(j.def.name || j.id)}</strong> <span class="meta">${esc(rowPlace(r))}</span></span><span class="hright">${Object.values(r.details || {}).some(d => d && d.report) ? '<button type="button" class="widen" aria-pressed="false">Full view</button>' : ''}<span class="chip ${r.state}">${STATUS[r.state]}</span></span></header>
         ${steps.length ? `<p class="steps pad"><span class="meta">Steps</span> ${steps.join(' <span class="arrow">→</span> ')}</p>` : ''}
         ${j.def.priority === 'P3' ? '<p class="meta pad">Priority P3: results are reported but do not block the verdict.</p>' : ''}
         ${r.state === 'skipped' ? `<p class="meta pad">Skipped on purpose: ${esc(r.skipped.reason)}</p>` : r.state === 'none' ? `<p class="meta pad">Not tested yet.${r.needs ? ` Waiting for: ${esc(r.needs)}` : ''}</p>` : `
@@ -284,7 +310,11 @@ function checkPanel(r, j, box, dir, found, names) {
           return `<div class="aspect">
             <div class="aname">${AXIS[a]}</div>
             <div><span class="mark ${cls(r[a])}">${STATUS[r[a]] || r[a]}</span></div>
-            <div class="anote">${note ? `<p>${esc(humanize(note, {}))}</p>` : ''}<div class="evidence">${(d.evidence || []).map(rel => box.thumb(rel, dir, `${j.def.name || j.id} · ${place(r.platform, r.locale)} · ${AXIS[a]}`)).join(' ')}</div></div>
+            <div class="anote">${(() => {
+              const shots = (d.evidence || []).map(rel => box.thumb(rel, dir, `${j.def.name || j.id} · ${place(r.platform, r.locale)} · ${AXIS[a]}`)).join(' ');
+              if (d.report) return reportBlock(d.report, r[a], shots ? `<div class="evidence">${shots}</div>` : '', note ? humanize(note, {}) : '');
+              return `${note ? `<p>${esc(humanize(note, {}))}</p>` : ''}<div class="evidence">${shots}</div>`;
+            })()}</div>
           </div>`;
         }).join('')}</div>`}
       </section>`;
@@ -876,6 +906,12 @@ ${refresh}
   .jmapwrap { display:flex; flex-wrap:wrap; gap:16px; align-items:flex-start; }
   .jmap { flex:999 1 540px; min-width:0; }
   .jpanel { flex:1 1 400px; min-width:0; position:sticky; top:12px; max-height:calc(100vh - 24px); overflow:auto; }
+  .jmapwrap.wide .jmap { display:none; }
+  .jmapwrap.wide .jpanel { flex-basis:100%; position:static; max-height:none; overflow:visible; }
+  .jmapwrap.wide .jpanel .aspect { grid-template-columns:120px 130px minmax(0,1fr); }
+  .jmapwrap.wide .jpanel .anote { grid-column:auto; }
+  .hright { display:inline-flex; gap:8px; align-items:center; }
+  .widen { font:inherit; font-size:12.5px; font-weight:600; color:var(--run); background:var(--card); border:1px solid var(--line); border-radius:7px; padding:3px 10px; cursor:pointer; }
   .jfilters { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px; }
   .sr { position:absolute; opacity:0; width:1px; height:1px; }
   .jfilters label { cursor:pointer; font-size:13px; font-weight:600; border:1px solid var(--line); border-radius:999px; padding:7px 14px; background:var(--card); }
@@ -914,6 +950,21 @@ ${refresh}
   .mark.blocked { color:var(--warn); } .mark.blocked::before { background:var(--warn); }
   .mark.na { color:var(--muted); font-weight:500; } .mark.na::before { background:transparent; border:1px solid var(--muted); }
   .anote p { margin:0 0 6px; font-size:14px; }
+  .report { font-size:14px; }
+  .report .rsum { font-size:15.5px; font-weight:600; margin:0 0 8px; line-height:1.35; }
+  .report h5 { font-size:11.5px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:14px 0 4px; }
+  .report ul { margin:0; padding-left:18px; } .report li { margin:2px 0; }
+  .report q { quotes:none; background:var(--none-bg); border-radius:4px; padding:0 4px; unicode-bidi:isolate; }
+  .rsteps { list-style:none; margin:0; padding:0; }
+  .rsteps li { display:flex; gap:8px; padding:4px 0; border-bottom:1px solid var(--line); }
+  .rsteps li.grp { font-weight:600; color:var(--muted); border:0; padding:8px 0 0; }
+  .rsteps .num { flex:0 0 20px; height:20px; border-radius:50%; background:var(--run-bg); color:var(--run); font-size:11.5px; font-weight:700; display:flex; align-items:center; justify-content:center; margin-top:1px; }
+  .rea { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:10px; margin-top:12px; }
+  .rea > div { border:1px solid var(--line); border-radius:8px; padding:8px 12px; }
+  .rea h5 { margin-top:0; } .rea > div, .rea li { color:var(--text); } .ract.ok { background:var(--ok-bg); } .ract.bad { background:var(--bad-bg); } .ract.warn { background:var(--warn-bg); }
+  .rrules { border-collapse:collapse; width:100%; } .rrules td { padding:4px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+  .rrules td.ref { font-weight:600; white-space:nowrap; color:var(--run); }
+  .rnote summary { cursor:pointer; color:var(--muted); font-size:13px; margin-top:10px; } .rnote p { color:var(--muted); font-size:13px; }
   .rowfacts { display:grid; gap:8px; padding:10px 14px; border-bottom:1px solid var(--line); background:var(--bg); font-size:14px; }
   dl.tdata { display:flex; flex-wrap:wrap; gap:6px; margin:4px 0 0; }
   dl.tdata > div { display:flex; gap:6px; border:1px solid var(--line); border-radius:8px; padding:2px 8px; background:var(--card); }
@@ -1004,6 +1055,17 @@ ${refresh}
     if (!quiet && window.matchMedia('(max-width: 900px)').matches) el.scrollIntoView({ block: 'start' });
   }
   if (panel) {
+    // "Full view" gives a write-up the whole width: the map hides until
+    // "Back to the map".
+    panel.addEventListener('click', function (e) {
+      var b = e.target.closest && e.target.closest('.widen');
+      if (!b) return;
+      var wrap = panel.closest('.jmapwrap');
+      var on = wrap && wrap.classList.toggle('wide');
+      var all = panel.querySelectorAll('.widen');
+      for (var i = 0; i < all.length; i++) { all[i].textContent = on ? 'Back to the map' : 'Full view'; all[i].setAttribute('aria-pressed', on ? 'true' : 'false'); }
+      if (on) panel.scrollIntoView({ block: 'start' });
+    });
     panel.classList.add('js');
     var first = panel.querySelector('.cellpanel.fail') || panel.querySelector('.cellpanel.blocked') || panel.querySelector('.cellpanel.pass');
     if (first && !(location.hash && location.hash.indexOf('#row-') === 0)) select(first, true);

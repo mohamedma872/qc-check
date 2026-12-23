@@ -281,6 +281,11 @@ try {
   assert.equal(code, 0, out.join('\n'));
   const saved = JSON.parse(fs.readFileSync(path.join(runDir, 'rows', 'android-add-to-cart-en.json'), 'utf8'));
   assert.equal(saved.key, 'add-to-cart:android:en');
+  // Each axis carries an issue-style write-up built from the script's checks.
+  assert.match(saved.business.report.summary, /^Add to cart: /);
+  assert.ok(saved.business.report.expected.includes('the popup offers View Cart'));
+  assert.ok(saved.business.report.rules.some(r => r.ref === 'ABC-200' && r.status === 'pass'));
+  assert.ok(saved.ui.report.actual.length > 0);
   assert.equal(S.main(['lint'], { out: () => {}, root }), 0);
   assert.equal(S.main(['run', 'nope', '--platform', 'android', '--locale', 'en'], { device: fakePhone(), out: () => {}, root }) !== 0, true);
 

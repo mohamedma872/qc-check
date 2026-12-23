@@ -175,6 +175,33 @@ function screenPath(raw) {
 // caller passes. An older observation never replaces a newer one.
 // `batch` is every ticket of the batch: evidence proving a row of another
 // ticket is refused too.
+// A row axis's write-up in issue form: summary, preconditions, steps, expected
+// and actual result, rules checked, links and cleanup. Optional; the plain
+// note stays. Anything that is not text is dropped, lengths are capped, and a
+// report without a summary and both results is ignored.
+const RULE_STATUS = ['pass', 'fail', 'question', 'note'];
+function cleanReport(r) {
+  if (!r || typeof r !== 'object' || Array.isArray(r)) return null;
+  const text = (v, max = 600) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '');
+  const list = (v, max = 40) => (Array.isArray(v) ? v.map(x => text(x)).filter(Boolean).slice(0, max) : []);
+  const out = {
+    summary: text(r.summary, 200),
+    preconditions: list(r.preconditions),
+    steps: Array.isArray(r.steps) ? r.steps.map(s => (s && typeof s === 'object' && !Array.isArray(s) ? (text(s.group, 120) ? { group: text(s.group, 120) } : null) : text(s)))
+      .filter(Boolean).slice(0, 60) : [],
+    expected: list(r.expected),
+    actual: list(r.actual),
+    rules: Array.isArray(r.rules) ? r.rules.filter(x => x && typeof x === 'object')
+      .map(x => ({ ref: text(x.ref, 60), status: RULE_STATUS.includes(x.status) ? x.status : 'note', text: text(x.text, 300) }))
+      .filter(x => x.ref || x.text).slice(0, 40) : [],
+    links: list(r.links, 20),
+    cleanup: text(r.cleanup),
+  };
+  if (!out.summary || !out.expected.length || !out.actual.length) return null;
+  for (const k of Object.keys(out)) if (Array.isArray(out[k]) ? !out[k].length : !out[k]) delete out[k];
+  return out;
+}
+
 function record(dir, t, row, f, data, evidence, tokens = {}, capturedAt = '', batch = [], apps = projectApps()) {
   const at = String(data.capturedAt || capturedAt || '');
   requireValue(!data.capturedAt || !Number.isNaN(Date.parse(data.capturedAt)), 'capturedAt must be an ISO time');
@@ -231,6 +258,8 @@ function record(dir, t, row, f, data, evidence, tokens = {}, capturedAt = '', ba
     const id = 'flow:' + row.key + ':' + axis;
     const check = { id, title: row.key + ' ' + axis, kind: axis === 'business' ? 'journey' : axis,
       locale: row.locale, status, note, evidence: files, at: new Date().toISOString() };
+    const report = axis === 'analytics' ? null : cleanReport(item.report);
+    if (report) check.report = report;
     if (hash) check.hash = hash;
     if (axis === 'business' && t.key === 'LOCAL_FLOW') check.criterion = 'journey:' + f.id;
     details[axis] = check;
@@ -287,4 +316,4 @@ function compare(rows, defs) {
   }
   return issues;
 }
-module.exports = { PLATFORMS, PRIORITIES, NOT_JUDGED, judgedAxes, catalog, select, previous, plan, applies, platformsFor, business, record, rows, compare, testData, screenPath };
+module.exports = { cleanReport, PLATFORMS, PRIORITIES, NOT_JUDGED, judgedAxes, catalog, select, previous, plan, applies, platformsFor, business, record, rows, compare, testData, screenPath };

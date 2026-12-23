@@ -196,6 +196,10 @@ row.
   still looks at the screenshots for alignment and clipping.
 - **Analytics:** the captured log, judged against the funnel by `observe`.
 - **`script`:** the file, the outcome, every check and the time it took.
+- **Write-up (`report`):** each axis also gets an issue-style write-up for
+  the dashboard. The summary is the first failed check (or "all N checks
+  passed"), expected is every check, actual says which were as expected, and
+  the rules are the checks' `criterion` values.
 
 A failing check is a candidate, as with the language scan: look at its
 screenshot before recording an issue.
