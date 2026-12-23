@@ -737,6 +737,7 @@ function toRow(j, ctx, { key, outcome, reason, started, mode }) {
   const evidence = (list, extra) => [...new Set([...list, ...extra.flatMap(c => c.evidence ? [c.evidence] : [])])];
   const bizFiles = evidence(ctx.evidence.business, biz);
   const uiFiles = evidence(ctx.evidence.ui, ui);
+  const testData = { ...(j.testData ? interpolateSoft(j.testData, ctx) : {}), Platform: ctx.platform, Language: ctx.locale };
   const row = {
     key,
     source: 'script',
@@ -749,13 +750,41 @@ function toRow(j, ctx, { key, outcome, reason, started, mode }) {
     },
     analytics: ctx.events ? { log: ctx.events, note: 'Captured by the script from the in-app event viewer.' }
       : { note: 'No events captured' + (outcome !== 'done' ? ' (the script stopped first).' : '.') },
-    testData: { ...(j.testData ? interpolateSoft(j.testData, ctx) : {}), Platform: ctx.platform, Language: ctx.locale },
+    testData,
     path: ctx.path,
     script: { file: j.file, outcome, reason, started, finished: new Date().toISOString(),
       checks: ctx.checks.map(c => ({ ...c })), needs: ctx.needs, manual: ctx.manual },
   };
   if (ctx.needs.length) row.needs = ctx.needs.join(', ');
+  row.business.report = scriptReport(j, ctx, biz, { outcome, reason, status: row.business.status, testData });
+  row.ui.report = scriptReport(j, ctx, ui, { outcome, reason, status: row.ui.status, testData });
   return row;
+}
+
+// The issue-style write-up of one axis, built from the script's own checks.
+function scriptReport(j, ctx, list, { outcome, reason, status, testData }) {
+  const title = j.title || j.id;
+  const failed = list.filter(c => c.status === 'fail');
+  const summary = outcome === 'blocked' ? `${title}: blocked, ${reason}`
+    : outcome === 'error' ? `${title}: the script hit an error (not an app result): ${reason}`
+      : outcome === 'failed' ? `${title}: stopped, ${reason}`
+        : failed.length ? `${title}: ${failed[0].text}${failed.length > 1 ? ` (+${failed.length - 1} more)` : ''}`
+          : status === 'blocked' ? `${title}: every automated check passed; a person still has a check`
+            : `${title}: all ${list.length} check(s) passed`;
+  const expected = list.length ? list.map(c => c.text) : ['The journey runs to the end'];
+  const actual = [
+    ...list.map(c => `${c.status === 'pass' ? 'As expected' : 'Not as expected'}: ${c.text}`),
+    ...(outcome === 'failed' ? [`Stopped: ${reason}`] : outcome === 'blocked' ? [`Blocked: ${reason}`] : outcome === 'error' ? [`Script error: ${reason}`] : []),
+    ...ctx.manual.map(m => `For a person: ${m}`),
+  ];
+  return {
+    summary,
+    preconditions: Object.entries(testData).map(([k, v]) => `${k}: ${v}`),
+    expected,
+    actual: actual.length ? actual : ['Ran to the end'],
+    rules: list.filter(c => c.criterion).map(c => ({ ref: c.criterion, status: c.status === 'pass' ? 'pass' : 'fail', text: c.text })),
+    links: [`Fixed script ${j.file || j.id}`],
+  };
 }
 
 function interpolateSoft(obj, ctx) {

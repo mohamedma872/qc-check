@@ -111,6 +111,9 @@ Usage
   uat.js finish <KEY>                     compute and store the ticket's verdict
   uat.js status [--json]
   uat.js report                           write report.md, report.json and jira/<KEY>.md drafts
+  uat.js write-ups [--from <folder>]      copy the issue-style write-ups ("report" in each
+                                          row file, default rows/) into the batch without
+                                          observing again; then the dashboard shows them
   uat.js dashboard                        rebuild dashboard.html
   uat.js export [--for product|qa|all] [--out <file>]
                                           share the run: product gets one HTML summary (verdict,
@@ -1253,6 +1256,30 @@ function command(cmd, args, dir, deps) {
         const made = ex.qaBundle(p, dir, { out: who === 'qa' ? str(args.out) : '' });
         out(`OK: QA ${made.zipped ? 'zip' : 'folder (no zip tool found)'} ${made.file}`);
       }
+      return 0;
+    }
+    case 'write-ups': {
+      // Copy the issue-style write-ups ("report") from the row files into the
+      // batch without observing again: statuses, notes and evidence stay.
+      const from = path.resolve(dir, str(args.from) || 'rows');
+      if (!fs.existsSync(from)) throw new Error(`no row folder ${from}`);
+      const byKey = new Map();
+      for (const t of Object.values(p.tickets)) for (const r of t.flowPlan || []) byKey.set(r.key, r);
+      let rowsSeen = 0, written = 0, unknown = 0;
+      for (const f of fs.readdirSync(from).filter(n => n.endsWith('.json')).sort()) {
+        let data;
+        try { data = JSON.parse(fs.readFileSync(path.join(from, f), 'utf8')); } catch (_) { continue; }
+        if (!data || !data.key) continue;
+        const row = byKey.get(data.key);
+        if (!row || !row.details) { unknown++; continue; }
+        rowsSeen++;
+        for (const axis of ['business', 'ui']) {
+          const rep = flows.cleanReport((data[axis] || {}).report);
+          if (rep && row.details[axis]) { row.details[axis].report = rep; written++; }
+        }
+      }
+      save(dir, p, `write-ups: ${written} from ${path.relative(dir, from) || '.'}`);
+      out(`OK: ${written} write-up(s) from ${rowsSeen} row file(s)${unknown ? `, ${unknown} file(s) for rows this batch does not have` : ''}`);
       return 0;
     }
     case 'dashboard': {

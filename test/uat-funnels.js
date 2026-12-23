@@ -246,6 +246,35 @@ try {
   observe('ios',values);
   observe('android',values);
   assert.equal(report().tickets[0].verdict,'ACCEPT');
+  // An issue-style write-up ("report") is kept with the axis and shown on the
+  // dashboard; HTML in it is escaped, `backticks` become quoted screen text.
+  const writeUp = { summary: 'Checkout <script>x</script> pays', preconditions: ['Signed in'],
+    steps: [{ group: 'Run 1' }, 'Tap `Pay`'], expected: ['Order placed'], actual: ['Order placed'],
+    rules: [{ ref: 'ABC-1', status: 'pass', text: 'pays' }, { ref: 'ABC-2', status: 'odd', text: 'x' }], junk: 5 };
+  fs.writeFileSync(path.join(dir,'android.log'),'QC_EVENT '+JSON.stringify({name:'purchase'}));
+  write('obs.json',{key:'checkout:android:en',business:{...pass('android'),note:'paid',report:writeUp},ui:pass('android'),analytics:{log:'android.log'},values});
+  cmd('observe',key,'--file','obs.json');
+  const androidRow = () => JSON.parse(fs.readFileSync(path.join(dir,'progress.json'))).tickets[key].flowPlan.find(r => r.platform === 'android');
+  const kept = androidRow().details.business.report;
+  assert.equal(kept.summary, 'Checkout <script>x</script> pays');
+  assert.equal(kept.rules[1].status, 'note', 'an unknown rule status becomes a note');
+  assert.equal(kept.junk, undefined);
+  assert.equal(androidRow().details.ui.report, undefined, 'no report, no write-up');
+  const html = fs.readFileSync(path.join(dir,'dashboard.html'),'utf8');
+  assert.match(html, /Steps to reproduce/);
+  assert.match(html, /<q>Pay<\/q>/);
+  assert.match(html, /Checkout &lt;script&gt;x&lt;\/script&gt; pays/);
+  assert.ok(!html.includes('<script>x</script>'));
+  // write-ups copies a newer write-up from the row files without observing again.
+  fs.mkdirSync(path.join(dir,'rows'),{recursive:true});
+  write('rows/android-checkout-en.json',{key:'checkout:android:en',business:{status:'fail',report:{...writeUp,summary:'Rewritten'}},ui:{report:{summary:'Looks fine',expected:['clean'],actual:['clean']}}});
+  write('rows/other.json',{key:'nope:android:en',business:{report:writeUp}});
+  const statusBefore = androidRow().details.business.status;
+  cmd('write-ups');
+  assert.equal(androidRow().details.business.report.summary, 'Rewritten');
+  assert.equal(androidRow().details.ui.report.summary, 'Looks fine');
+  assert.equal(androidRow().details.business.status, statusBefore, 'write-ups never changes a result');
+  assert.equal(F.cleanReport({ summary: 'no results' }), null, 'a report needs expected and actual');
   assert.throws(() => cmd('publish',key,'--yes'),/cannot publish/);
   fs.unlinkSync(path.join(dir,'ios.log'));
   assert.equal(report().tickets[0].verdict,'NEEDS HUMAN');
