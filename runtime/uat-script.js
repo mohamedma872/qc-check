@@ -49,6 +49,11 @@ class NeedsData extends Error {
   constructor(ref) { super('needs ' + ref); this.ref = ref; }
 }
 class StepFailed extends Error {}
+// The Appium session is gone (timed out, Appium restarted, phone lost). Every
+// later step would fail the same way, so the batch stops instead of saving
+// "blocked" rows over earlier real results.
+class SessionLost extends Error {}
+const LOST = /invalid session id|no such session|session is either terminated|session.*not started|ECONNREFUSED|Failed to connect|Couldn't connect|could not connect/i;
 class Blocked extends Error {}
 
 // --- Files -------------------------------------------------------------------
@@ -276,16 +281,34 @@ function match(els, t) {
 // The real phone, through driver.js and Appium. Tests pass their own.
 function realDevice(root) {
   const qc = __dirname;
-  const run = (args, opts = {}) => execFileSync(process.execPath, [path.join(qc, 'driver.js'), ...args],
+  const runRaw = (args, opts = {}) => execFileSync(process.execPath, [path.join(qc, 'driver.js'), ...args],
     { cwd: root, encoding: 'utf8', timeout: opts.timeout || 60000, stdio: ['ignore', 'pipe', 'pipe'] });
+  // Defined below `lost`, which needs `http`; hoisted through a wrapper.
+  const run = (args, opts) => lost(runRaw)(args, opts);
   // eslint-disable-next-line global-require
   const config = require('./config.js');
   const session = () => readJson(config.sessionFile());
   const http = (method, p, body) => {
     const s = session();
-    const out = execFileSync('curl', ['-s', '-m', '60', '-X', method, `http://${s.host || '127.0.0.1'}:${s.port || 4723}/session/${s.sessionId}${p}`,
-      '-H', 'Content-Type: application/json', ...(body ? ['-d', JSON.stringify(body)] : [])], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-    return JSON.parse(out);
+    let out;
+    try {
+      out = execFileSync('curl', ['-sS', '-m', '60', '-X', method, `http://${s.host || '127.0.0.1'}:${s.port || 4723}/session/${s.sessionId}${p}`,
+        '-H', 'Content-Type: application/json', ...(body ? ['-d', JSON.stringify(body)] : [])], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) {
+      throw new SessionLost(`Appium is not reachable (${String(e.stderr || e.message).trim().slice(0, 120)})`);
+    }
+    const r = JSON.parse(out);
+    const err = r && r.value && r.value.error ? `${r.value.error}: ${r.value.message || ''}` : '';
+    if (err && LOST.test(err)) throw new SessionLost(err.slice(0, 160));
+    return r;
+  };
+  // driver.js failures that mean the session is gone become SessionLost too.
+  const lost = fn => (...a) => {
+    try { return fn(...a); } catch (e) {
+      const text = `${e.stdout || ''}${e.stderr || ''}${e.message || ''}`;
+      if (LOST.test(text)) throw new SessionLost(text.trim().split('\n').pop().slice(0, 160));
+      throw e;
+    }
   };
   const serial = () => session().serial || (session().deviceIds || [])[0];
   const appId = () => {
@@ -296,6 +319,13 @@ function realDevice(root) {
     return s.platform === 'ios' ? { bundleId: id } : { appId: id };
   };
   const udid = () => session().udid || (session().deviceIds || [])[0];
+  function typeActive(text) {
+    const active = http('GET', '/element/active');
+    const id = active.value && (active.value.ELEMENT || active.value['element-6066-11e4-a52e-4f735466cecf']);
+    if (!id) throw new StepFailed('no field has the focus to type into ("into": null)');
+    const r = http('POST', `/element/${id}/value`, { text, value: String(text).split('') });
+    if (r.value && r.value.error) throw new StepFailed(`typing into the focused field failed (${r.value.error})`);
+  }
   return {
     platform: () => session().platform,
     source: () => {
@@ -304,15 +334,40 @@ function realDevice(root) {
       return r.value;
     },
     tap: (x, y) => run(['tap', '--x', String(x), '--y', String(y)]),
-    type: (x, y, { text, credential }) => run(['input', ...(x !== null ? ['--x', String(x), '--y', String(y)] : []),
-      ...(credential ? ['--credential', credential] : ['--text', text])]),
+    type: (x, y, { text, credential }) => {
+      if (x !== null) return run(['input', '--x', String(x), '--y', String(y), ...(credential ? ['--credential', credential] : ['--text', text])]);
+      // "into": null types into the field that has the focus now.
+      if (credential) throw new Error('a credential step needs "into" (the field to type it into)');
+      return typeActive(text);
+    },
+    // Return on the focused field: adb ENTER on Android, a newline on iOS.
+    enter: () => (session().platform === 'ios' ? typeActive('\n') : run(['key', '--code', 'ENTER'])),
     // Real key presses: some web forms (card fields) ignore Appium's set-text.
     keys: text => execFileSync('adb', ['-s', serial(), 'shell', 'input', 'text', String(text).replace(/ /g, '%s')], { encoding: 'utf8' }),
     clearField: () => { for (let i = 0; i < 2; i++) execFileSync('adb', ['-s', serial(), 'shell', 'input', 'keyevent', ...Array(30).fill('67')]); },
     swipe: dir => run(['swipe', '--direction', dir]),
-    back: () => run(['back']),
+    // iOS has no back key and Flutter's app-bar arrow has no label there:
+    // swipe in from the leading screen edge, as a person does.
+    back: () => {
+      if (session().platform !== 'ios') return run(['back']);
+      const { width = 390, height = 844 } = (http('GET', '/window/rect') || {}).value || {};
+      return http('POST', '/actions', { actions: [{ type: 'pointer', id: 'edge', parameters: { pointerType: 'touch' }, actions: [
+        { type: 'pointerMove', duration: 0, x: 2, y: Math.round(height / 2) },
+        { type: 'pointerDown', button: 0 },
+        { type: 'pointerMove', duration: 300, x: Math.round(width * 0.75), y: Math.round(height / 2) },
+        { type: 'pointerUp', button: 0 }] }] });
+    },
     key: code => run(['key', '--code', code]),
-    hideKeyboard: () => { try { http('POST', '/appium/device/hide_keyboard', {}); } catch (_) { /* no keyboard */ } },
+    hideKeyboard: () => {
+      // iOS keyboards close through their own key (Done, Return, a search or
+      // tick key); the plain endpoint often leaves them up.
+      if (session().platform === 'ios') {
+        const r = http('POST', '/execute/sync', { script: 'mobile: hideKeyboard',
+          args: [{ keys: ['Done', 'done', 'Return', 'return', 'Search', 'search', 'Go', 'go', 'Next', 'next', '\u2713'] }] });
+        if (!(r.value && r.value.error)) return;
+      }
+      try { http('POST', '/appium/device/hide_keyboard', {}); } catch (e) { if (e instanceof SessionLost) throw e; /* no keyboard */ }
+    },
     // Paths may hold spaces ("My Projects/app"): read them up to the extension.
     screenshot: name => (run(['screenshot', '--name', name]).match(/screenshot saved: (.+?\.png)/) || [])[1] || '',
     tree: name => (execFileSync(process.execPath, [path.join(qc, 'dump-tree.js'), '--save', name], { cwd: root, encoding: 'utf8' })
@@ -406,7 +461,8 @@ function find(ctx, t, { timeout = 0, scroll = 0 } = {}) {
       hits = [...hits].sort((a, b) => key(a) - key(b));
     }
     if (hits[t.index]) return hits[t.index];
-    if (scroll && swipes < scroll) { ctx.device.swipe('up'); swipes++; continue; }
+    overTime(ctx);
+    if (scroll && swipes < scroll) { ctx.device.swipe('up'); ctx.device.sleep(SETTLE_MS); swipes++; continue; }
     if (Date.now() - start >= timeout) return null;
     ctx.device.sleep(500);
   }
@@ -434,10 +490,23 @@ function record(ctx, step, status, text) {
 
 function describe(t) { return typeof t.source === 'string' ? t.source : String(t.pattern); }
 
+// Flutter keeps flinging after a drag ends: a tap straight after a swipe lands
+// where the element was, so swipes wait this long before the next step.
+const SETTLE_MS = 800;
+const JOURNEY_MINUTES = 15;
+const TEARDOWN_MINUTES = 3;
+
+// A journey (or its teardown) that runs past its time limit stops, so one
+// stuck screen (an ANR dialog loop, a hung tap) cannot hold the batch forever.
+function overTime(ctx) {
+  if (ctx.deadline && Date.now() > ctx.deadline.at) throw new StepFailed(`ran past its ${ctx.deadline.minutes}-minute time limit`);
+}
+
 function runSteps(steps, ctx, depth = 0) {
   if (depth > 12) throw new Error('flows nest too deep (a flow calls itself?)');
   for (const raw of steps || []) {
     if (!applies(raw, ctx)) continue;
+    overTime(ctx);
     const step = resolveStep(raw, ctx);
     try {
       runStep(step, ctx, depth);
@@ -447,7 +516,7 @@ function runSteps(steps, ctx, depth = 0) {
         ctx.screen = null;
       }
     } catch (e) {
-      if (step.optional && !(e instanceof NeedsData) && !(e instanceof Blocked)) {
+      if (step.optional && !(e instanceof NeedsData) && !(e instanceof Blocked) && !(e instanceof SessionLost)) {
         ctx.log(`  skip ${e.message} (optional)`);
         continue;
       }
@@ -527,7 +596,7 @@ function runStep(step, ctx, depth) {
     } else {
       d.type(x, y, { text, credential });
     }
-    if (step.enter) d.key('ENTER');
+    if (step.enter) { if (d.enter) d.enter(); else d.key('ENTER'); }
     ctx.screen = null;
     // Never log what was typed: it may be a code or an account.
     ctx.log(`  type ${credential ? 'credential ' + credential : typeof step.type === 'string' && step.type.startsWith('${') ? step.type : 'text'}`);
@@ -557,7 +626,10 @@ function runStep(step, ctx, depth) {
     ctx.vars[step.as || step.name] = m ? (m[1] !== undefined ? m[1] : m[0]) : el.label;
     return;
   }
-  if (step.swipe !== undefined) { d.swipe(step.swipe); ctx.screen = null; return; }
+  if (step.swipe !== undefined) { d.swipe(step.swipe); if (step.wait === undefined) d.sleep(SETTLE_MS); ctx.screen = null; return; }
+  // Before "wait": { "restart": true, "wait": 5000 } restarts, then waits 5 s.
+  if (step.launch !== undefined) { d.launch(); d.sleep(Number(step.wait || 2000)); ctx.screen = null; return; }
+  if (step.restart !== undefined) { d.restart(); d.sleep(Number(step.wait || 4000)); ctx.screen = null; return; }
   if (step.back !== undefined) { d.back(); ctx.screen = null; return; }
   if (step.key !== undefined) { d.key(step.key); ctx.screen = null; return; }
   if (step.hideKeyboard !== undefined) { d.hideKeyboard(); ctx.screen = null; return; }
@@ -568,8 +640,6 @@ function runStep(step, ctx, depth) {
     if (file) ctx.notes.push(`tree ${relative(ctx, file)}`);
     return;
   }
-  if (step.launch !== undefined) { d.launch(); d.sleep(Number(step.wait || 2000)); ctx.screen = null; return; }
-  if (step.restart !== undefined) { d.restart(); d.sleep(Number(step.wait || 4000)); ctx.screen = null; return; }
   if (step.openUrl !== undefined) { d.openUrl(interpolate(step.openUrl, ctx)); ctx.screen = null; return; }
   if (step.events !== undefined) {
     const what = step.events;
@@ -611,16 +681,37 @@ function play(project, id, { platform, locale, device, runDir, log, mode } = {})
       throw new Blocked(`the script does not run on ${platform} ${locale}`);
     }
     for (const need of j.needs || []) interpolate('${' + need + '}', ctx);
+    const minutes = Number(j.timeLimit || JOURNEY_MINUTES);
+    ctx.deadline = { at: Date.now() + minutes * 60000, minutes };
+    // The project's "ensure-locale" flow puts the app in this run's language
+    // before every journey: a journey's own restore (or the one before it)
+    // may have switched it back.
+    if (project.flows['ensure-locale']) runSteps(flowSteps(ctx, 'ensure-locale'), ctx);
+    const manualBefore = ctx.manual.length;
     runSteps(j.setup, ctx);
+    if (ctx.manual.length > manualBefore) {
+      throw new Blocked(`the setup needs a person first: ${ctx.manual.slice(manualBefore).join('; ')}`);
+    }
     runSteps(mode === 'walk' && j.walk ? j.walk : j.steps, ctx);
   } catch (e) {
+    if (e instanceof SessionLost) {
+      log && log(`  LOST: ${e.message}`);
+      return toRow(j, ctx, { key, outcome: 'lost', reason: e.message, started, mode });
+    }
     if (e instanceof NeedsData) { outcome = 'blocked'; reason = `needs ${e.ref}`; ctx.needs.push(e.ref); }
     else if (e instanceof Blocked) { outcome = 'blocked'; reason = e.message; }
     else if (e instanceof StepFailed) { outcome = 'failed'; reason = e.message; shot(ctx, 'stopped'); }
     else { outcome = 'error'; reason = e.message; try { shot(ctx, 'error'); } catch (_) { /* phone gone */ } }
     log && log(`  ${outcome.toUpperCase()}: ${reason}`);
   }
-  try { runSteps(j.teardown, ctx); } catch (e) { ctx.notes.push('teardown: ' + e.message); log && log(`  teardown: ${e.message}`); }
+  ctx.deadline = { at: Date.now() + TEARDOWN_MINUTES * 60000, minutes: TEARDOWN_MINUTES };
+  try { runSteps(j.teardown, ctx); } catch (e) {
+    if (e instanceof SessionLost) {
+      log && log(`  LOST in teardown: ${e.message}`);
+      return toRow(j, ctx, { key, outcome: 'lost', reason: e.message, started, mode });
+    }
+    ctx.notes.push('teardown: ' + e.message); log && log(`  teardown: ${e.message}`);
+  }
   return toRow(j, ctx, { key, outcome, reason, started, mode });
 }
 
@@ -631,7 +722,7 @@ function toRow(j, ctx, { key, outcome, reason, started, mode }) {
   const biz = of('business');
   const ui = of('ui');
   let bStatus;
-  if (outcome === 'blocked') bStatus = 'blocked';
+  if (outcome === 'blocked' || outcome === 'lost') bStatus = 'blocked';
   else if (outcome === 'error') bStatus = 'blocked';
   else if (outcome === 'failed' || failed(biz).length) bStatus = 'fail';
   else bStatus = ctx.manual.length ? 'blocked' : 'pass';
@@ -820,8 +911,16 @@ function main(argv, { device, out = console.log, root = process.cwd() } = {}) {
     const runDir = process.env.QC_RUN_DIR || '';
     if (args.row && !runDir) { out('--row needs QC_RUN_DIR'); return 1; }
     let worst = 0;
-    for (const id of ids) {
+    for (const [n, id] of ids.entries()) {
       const row = play(project, id, { platform, locale, device: dev, runDir, log: out, mode: args.walk ? 'walk' : '' });
+      if (row.script.outcome === 'lost') {
+        // No row is saved: an earlier real result for this journey stays.
+        const rest = ids.slice(n);
+        out(`STOPPED: the Appium session is gone (${row.script.reason}).`);
+        out(`  Nothing saved for ${id}. Connect again (driver.js connect), then run the rest:`);
+        out(`  node qc/uat-script.js run ${rest.join(',')} --platform ${platform} --locale ${locale}${args.row ? ' --row' : ''}${args.walk ? ' --walk' : ''}`);
+        return 2;
+      }
       const b = row.business.status;
       out(`${b.toUpperCase()}: ${row.key} business ${b}, ui ${row.ui.status}${row.analytics.log ? `, events ${row.analytics.log}` : ''}`);
       if (args.row) {
@@ -843,4 +942,4 @@ if (require.main === module) {
   try { process.exitCode = main(process.argv.slice(2)); } catch (e) { console.error('ERROR: ' + e.message); process.exitCode = 1; }
 }
 
-module.exports = { main, play, lint, loadProject, parseScreen, match, interpolate, labelPattern, dataFor, NeedsData };
+module.exports = { main, play, lint, loadProject, parseScreen, match, interpolate, labelPattern, dataFor, NeedsData, SessionLost };

@@ -113,6 +113,24 @@ blocked with "needs data.coupon.valid" instead of typing nothing.
 - `needs`: data the journey cannot run without. A missing value blocks the
   row before the first tap.
 - `testData`: written into the row; values can use `${...}`.
+- `timeLimit`: minutes the journey may take, 15 by default. A journey past
+  it stops as failed, so a stuck screen cannot hold the batch. The teardown
+  gets 3 more minutes.
+- A `manual` step in `setup` (for example "install the app fresh") blocks
+  the row before any step is played: the steps would test the wrong state.
+
+Before each journey, the player runs the project's `ensure-locale` flow, when
+`flows.json` has one. Write it to check that the app is in the run's language
+(`${locale}`) and switch it when it is not. Without it, a journey that changes
+the language and restores it (or one that leaves the app in English) leaves
+the next journey of an Arabic run in the wrong language:
+
+```json
+"ensure-locale": [
+  { "if": { "notSee": "@tab_home", "timeout": 3000 },
+    "then": [ { "flow": "set-language", "with": { "locale": "${locale}" } } ] }
+]
+```
 
 ### Steps
 
@@ -122,18 +140,18 @@ Each step has exactly one action:
 |---|---|---|
 | `tap` | `{ "tap": "@cart_tab" }` | Find the label and tap its centre. `"scroll": 4` swipes up as many as 4 times to find it |
 | `tapAt` | `{ "tapAt": { "x": 50, "y": 821 } }` | Tap a point. Use it only when nothing has a label |
-| `type` | `{ "type": "${data.sku.cheap}", "into": "@search_field", "enter": true }` | Type into the field with that label or hint (`"into": null` types into the focused field) |
+| `type` | `{ "type": "${data.sku.cheap}", "into": "@search_field", "enter": true }` | Type into the field with that label or hint (`"into": null` types into the focused field; a credential needs `into`). `"enter": true` presses Return after it, on both platforms |
 | `type` + `credential` | `{ "type": "", "credential": "password", "into": "@password_field" }` | Type a credential; never logged |
 | `type` + `keys` | `{ "type": "${data.card.visa.number}", "into": "@card_number", "keys": true, "clear": true }` | Android only: real key presses, for web forms that ignore set-text |
 | `waitFor` | `{ "waitFor": "@cart_title", "timeout": 15000 }` | Wait for a label; the journey stops if it never appears |
 | `expect` / `expectNot` | `{ "expect": "@free", "criterion": "ABC-146", "check": "ui" }` | A check: pass or fail goes into the row, and the journey goes on (`"stop": true` stops it). `"check": "ui"` counts it as a layout check |
 | `remember` | `{ "remember": "@total_line", "regex": "(\\d[\\d,.]*)", "as": "total" }` | Keep a value for later: `${vars.total}` |
-| `swipe` | `{ "swipe": "up" }` | Swipe up, down, left or right |
-| `back` / `key` / `hideKeyboard` | `{ "back": true }`, `{ "key": "ENTER" }` | Android back, a key, close the keyboard |
+| `swipe` | `{ "swipe": "up" }` | Swipe up, down, left or right. Vertical drags stay between 25% and 75% of the screen height, clear of sticky bars and fixed headers, and the next step waits 0.8 s for the list to settle |
+| `back` / `key` / `hideKeyboard` | `{ "back": true }`, `{ "key": "ENTER" }` | Back (Android back key; on iOS a swipe in from the leading edge), an Android key, close the keyboard (on iOS through its Done, Return or search key) |
 | `wait` | `{ "wait": 1500 }` | Pause, in ms |
 | `shot` | `{ "shot": "cart" }` | Screenshot as evidence (`"as": "ui"` for the layout evidence) |
 | `tree` | `{ "tree": "cart" }` | Save the screen's layout for the language scan |
-| `launch` / `restart` | `{ "launch": true }`, `{ "restart": true }` | Bring the app to the front, or force-stop and start it again |
+| `launch` / `restart` | `{ "launch": true }`, `{ "restart": true, "wait": 5000 }` | Bring the app to the front, or force-stop and start it again; `wait` is the pause after it (2 s and 4 s by default) |
 | `openUrl` | `{ "openUrl": "${data.links.pdp}" }` | Open a deep link |
 | `events` | `{ "events": "clear" }`, `{ "events": "capture" }` | Run the `events-clear` flow, or the `events-copy` flow and import the clipboard as the row's event log |
 | `flow` | `{ "flow": "sign-in", "with": { "email": "${data.account.email}" } }` | Shared steps from `flows.json`; inside them `${arg.email}` |
@@ -181,6 +199,11 @@ row.
 
 A failing check is a candidate, as with the language scan: look at its
 screenshot before recording an issue.
+
+If the Appium session is lost during a batch (it timed out, Appium
+restarted, the phone went away), the player stops. It saves nothing for that
+journey, so an earlier real result is kept, and it prints the command to run
+the rest of the batch after `driver.js connect`. It exits with 2.
 
 ## Writing a script
 
