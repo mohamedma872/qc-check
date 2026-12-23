@@ -583,10 +583,9 @@ function runStep(step, ctx, depth) {
     if (cond.platform) ok = ok && [].concat(cond.platform).includes(ctx.platform);
     if (cond.locale) ok = ok && [].concat(cond.locale).includes(ctx.locale);
     if (cond.has) { try { interpolate('${' + cond.has + '}', ctx); } catch (e) { if (e instanceof NeedsData) ok = false; else throw e; } }
-    if (ok && (cond.see || cond.notSee)) {
-      const hit = find(ctx, target({ expect: cond.see || cond.notSee }, ctx), { timeout: Number(cond.timeout || 0) });
-      ok = cond.see ? Boolean(hit) : !hit;
-    }
+    // "see" and "notSee" together must both hold (the timeout waits for "see").
+    if (ok && cond.see) ok = Boolean(find(ctx, target({ expect: cond.see }, ctx), { timeout: Number(cond.timeout || 0) }));
+    if (ok && cond.notSee) ok = !find(ctx, target({ expect: cond.notSee }, ctx), { timeout: cond.see ? 0 : Number(cond.timeout || 0) });
     runSteps(ok ? step.then : step.else, ctx, depth + 1);
     return;
   }

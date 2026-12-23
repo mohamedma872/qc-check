@@ -213,6 +213,17 @@ try {
   assert.deepEqual(taps, [[150, 550], [150, 550]], 'both forms tap the ImageView');
   fs.rmSync(path.join(root, 'qc.scripts/tab.json'));
 
+  // "if" with both "see" and "notSee": both must hold.
+  write('qc.scripts/both.json', { steps: [
+    { if: { see: '@tab', notSee: '@tab' }, then: [{ tapAt: { x: 1, y: 1 } }], else: [{ tapAt: { x: 2, y: 2 } }] },
+    { if: { see: '@tab', notSee: '^Nope$' }, then: [{ tapAt: { x: 3, y: 3 } }], else: [{ tapAt: { x: 4, y: 4 } }] },
+    { if: { see: '^Nope$', notSee: '^Nope$' }, then: [{ tapAt: { x: 5, y: 5 } }], else: [{ tapAt: { x: 6, y: 6 } }] }] });
+  taps.length = 0;
+  const bothRow = S.play(S.loadProject(root), 'both', { platform: 'android', locale: 'en', device: iconPhone, runDir });
+  assert.equal(bothRow.script.outcome, 'done', bothRow.business.note);
+  assert.deepEqual(taps, [[2, 2], [3, 3], [6, 6]], 'see and notSee are both checked');
+  fs.rmSync(path.join(root, 'qc.scripts/both.json'));
+
   // A project on disk: split label and flow files load together.
   write('qc.testdata.json', data);
   write('qc.scripts/labels.json', labels);
