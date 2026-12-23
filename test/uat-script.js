@@ -158,6 +158,19 @@ try {
   // Android keyboard state from dumpsys input_method.
   assert.equal(S.imeShown('  mInputShown=true mShowRequested=true'), true);
   assert.equal(S.imeShown('  mInputShown=false'), false);
+  // Page source: a busy UI thread ("root AccessibilityNodeInfo" timeout) is
+  // asked again; other errors and the last try fail.
+  const busy = { value: { error: 'unknown error', message: 'Timed out after 21303ms waiting for the root AccessibilityNodeInfo in the active window.' } };
+  let asks = 0;
+  let pauses = 0;
+  assert.equal(S.pageSource(() => (++asks < 3 ? busy : { value: '<hierarchy/>' }), () => pauses++), '<hierarchy/>');
+  assert.deepEqual([asks, pauses], [3, 2]);
+  asks = 0;
+  assert.throws(() => S.pageSource(() => { asks++; return busy; }), /no page source/);
+  assert.equal(asks, 3);
+  asks = 0;
+  assert.throws(() => S.pageSource(() => { asks++; return { value: { error: 'invalid session id' } }; }), /no page source/);
+  assert.equal(asks, 1, 'a lost session is not retried');
   // iOS: accessibility labels, invisible elements dropped.
   const ios = S.parseScreen('<XCUIElementTypeApplication x="0" y="0" width="402" height="874">' +
     '<XCUIElementTypeButton label="Add to cart" name="Add to cart" enabled="true" visible="true" x="20" y="700" width="360" height="50"/>' +

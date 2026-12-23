@@ -293,6 +293,19 @@ function retryStall(fn, tries = 2) {
   }
 }
 
+// GET /source, tried again when UiAutomator2 could not reach the window's
+// root node in time (a busy UI thread: a carousel or an animation). Any other
+// answer that is not a page fails at once.
+function pageSource(get, pause = () => {}, tries = 3) {
+  for (let i = 1; ; i++) {
+    const r = get();
+    if (typeof r.value === 'string') return r.value;
+    const msg = JSON.stringify(r).slice(0, 200);
+    if (i >= tries || !/root AccessibilityNodeInfo|hogging the main UI/i.test(msg)) throw new Error('no page source: ' + msg);
+    pause();
+  }
+}
+
 // "dumpsys input_method" -> is the soft keyboard on screen?
 function imeShown(dump) { return /\bmInputShown=true\b/.test(String(dump || '')); }
 
@@ -348,11 +361,7 @@ function realDevice(root) {
   }
   return {
     platform: () => session().platform,
-    source: () => {
-      const r = http('GET', '/source');
-      if (typeof r.value !== 'string') throw new Error('no page source: ' + JSON.stringify(r).slice(0, 200));
-      return r.value;
-    },
+    source: () => pageSource(() => http('GET', '/source'), () => execFileSync('sleep', ['2'])),
     tap: (x, y) => run(['tap', '--x', String(x), '--y', String(y)]),
     type: (x, y, { text, credential }) => {
       if (x !== null) return run(['input', '--x', String(x), '--y', String(y), ...(credential ? ['--credential', credential] : ['--text', text])]);
@@ -1000,4 +1009,4 @@ if (require.main === module) {
   try { process.exitCode = main(process.argv.slice(2)); } catch (e) { console.error('ERROR: ' + e.message); process.exitCode = 1; }
 }
 
-module.exports = { main, play, lint, loadProject, parseScreen, match, interpolate, labelPattern, dataFor, retryStall, imeShown, NeedsData, SessionLost };
+module.exports = { main, play, lint, loadProject, parseScreen, match, interpolate, labelPattern, dataFor, retryStall, imeShown, pageSource, NeedsData, SessionLost };
