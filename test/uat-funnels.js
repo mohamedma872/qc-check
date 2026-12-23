@@ -265,6 +265,10 @@ try {
   assert.match(html, /<q>Pay<\/q>/);
   assert.match(html, /Checkout &lt;script&gt;x&lt;\/script&gt; pays/);
   assert.ok(!html.includes('<script>x</script>'));
+  // The "Needs data" tag keeps to one line; the "Needs your decision" card
+  // (class needs) wraps its long questions instead of running off the page.
+  assert.ok(!/\.needs \{[^}]*nowrap/.test(html), 'the needs card wraps');
+  assert.match(html, /\.needtag \{[^}]*nowrap/);
   // write-ups copies a newer write-up from the row files without observing again.
   fs.mkdirSync(path.join(dir,'rows'),{recursive:true});
   write('rows/android-checkout-en.json',{key:'checkout:android:en',business:{status:'fail',report:{...writeUp,summary:'Rewritten'}},ui:{report:{summary:'Looks fine',expected:['clean'],actual:['clean']}}});

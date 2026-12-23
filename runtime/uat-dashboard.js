@@ -359,7 +359,7 @@ function journeysSection(rows, box, dir, byRow = {}, names = {}) {
       const why = r.needs && r.state === 'none' ? `Waiting for: ${r.needs}` : STATUS[r.state];
       return `<td><a class="cell ${l.cls}" href="#row-${esc(rowId(r))}" title="${esc(`${j.def.name || j.id} · ${rowPlace(r)}: ${why}`)}">${esc(l.text)}</a></td>`;
     }).join('');
-    const needs = j.def.blockedUnless ? ` <span class="needs" title="${esc(`Waiting for: ${j.def.blockedUnless}`)}">Needs data</span>` : '';
+    const needs = j.def.blockedUnless ? ` <span class="needtag" title="${esc(`Waiting for: ${j.def.blockedUnless}`)}">Needs data</span>` : '';
     const ticket = many ? `<span class="meta">${esc(isLocal(j.ticket) ? 'Whole app' : j.ticket)}</span>` : '';
     return `<tr class="${flags}"><th scope="row"><span class="jname">${esc(j.def.name || j.id)}${journeyTag(j.def)}${needs}</span>${ticket}</th>${cells}</tr>`;
   }).join('');
@@ -932,7 +932,7 @@ ${refresh}
   .jpanel:has(.cellpanel.on) .jhint, .jpanel:has(.cellpanel:target) .jhint { display:none; }
   .jpanel .aspect { grid-template-columns:110px minmax(0,1fr); } .jpanel .anote { grid-column:1 / -1; }
   .pad { padding:8px 14px; margin:0; }
-  .needs { font-size:11px; font-weight:600; color:var(--warn); background:var(--warn-bg); border-radius:4px; padding:1px 6px; margin-left:6px; white-space:nowrap; cursor:help; }
+  .needtag { font-size:11px; font-weight:600; color:var(--warn); background:var(--warn-bg); border-radius:4px; padding:1px 6px; margin-left:6px; white-space:nowrap; cursor:help; }
   p.steps { margin:0; font-size:14px; } p.steps .meta { margin-right:6px; } .arrow { color:var(--muted); margin:0 4px; }
   section.place { border:1px solid var(--line); border-radius:10px; overflow:hidden; background:var(--card); }
   section.place > header { display:flex; justify-content:space-between; align-items:center; padding:8px 14px; background:var(--bg); border-bottom:1px solid var(--line); border-left:4px solid var(--none); }
