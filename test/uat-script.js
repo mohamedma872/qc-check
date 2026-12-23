@@ -148,6 +148,13 @@ try {
   // typed as fatha + shadda.
   const marks = S.parseScreen(page(node('\u0627\u0644\u062f\u0639\u0645, \u0645\u0635\u063a\u0651\u064e\u0631', '[0,300][1080,400]')));
   assert.equal(S.match(marks, { pattern: S.labelPattern('^\u0627\u0644\u062f\u0639\u0645, \u0645\u0635\u063a\u064e\u0651\u0631$', ctx), index: 0 }).length, 1);
+  // One stalled Appium call (curl exit 28) is tried again; a refused one is not.
+  let calls = 0;
+  assert.equal(S.retryStall(() => { if (++calls === 1) throw Object.assign(new Error('x'), { status: 28, stderr: 'curl: (28) Operation timed out' }); return 'ok'; }), 'ok');
+  assert.equal(calls, 2);
+  calls = 0;
+  assert.throws(() => S.retryStall(() => { calls++; throw Object.assign(new Error('x'), { status: 7, stderr: 'curl: (7) Failed to connect' }); }), /x/);
+  assert.equal(calls, 1);
   // iOS: accessibility labels, invisible elements dropped.
   const ios = S.parseScreen('<XCUIElementTypeApplication x="0" y="0" width="402" height="874">' +
     '<XCUIElementTypeButton label="Add to cart" name="Add to cart" enabled="true" visible="true" x="20" y="700" width="360" height="50"/>' +

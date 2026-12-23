@@ -280,6 +280,17 @@ function match(els, t) {
 
 // --- The phone ---------------------------------------------------------------
 
+// curl exit 28 (operation timed out): Appium or the phone stalled, the
+// session is usually still there. Other errors (refused, ...) are not retried.
+function retryStall(fn, tries = 2) {
+  for (let i = 1; ; i++) {
+    try { return fn(); } catch (e) {
+      const stalled = e.status === 28 || /\(28\)|timed out/i.test(String(e.stderr || ''));
+      if (!stalled || i >= tries) throw e;
+    }
+  }
+}
+
 // The real phone, through driver.js and Appium. Tests pass their own.
 function realDevice(root) {
   const qc = __dirname;
@@ -294,8 +305,10 @@ function realDevice(root) {
     const s = session();
     let out;
     try {
-      out = execFileSync('curl', ['-sS', '-m', '60', '-X', method, `http://${s.host || '127.0.0.1'}:${s.port || 4723}/session/${s.sessionId}${p}`,
-        '-H', 'Content-Type: application/json', ...(body ? ['-d', JSON.stringify(body)] : [])], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+      // A loaded host can stall one call past curl's 60 s; try once more
+      // before calling the session lost.
+      out = retryStall(() => execFileSync('curl', ['-sS', '-m', '60', '-X', method, `http://${s.host || '127.0.0.1'}:${s.port || 4723}/session/${s.sessionId}${p}`,
+        '-H', 'Content-Type: application/json', ...(body ? ['-d', JSON.stringify(body)] : [])], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }));
     } catch (e) {
       throw new SessionLost(`Appium is not reachable (${String(e.stderr || e.message).trim().slice(0, 120)})`);
     }
@@ -973,4 +986,4 @@ if (require.main === module) {
   try { process.exitCode = main(process.argv.slice(2)); } catch (e) { console.error('ERROR: ' + e.message); process.exitCode = 1; }
 }
 
-module.exports = { main, play, lint, loadProject, parseScreen, match, interpolate, labelPattern, dataFor, NeedsData, SessionLost };
+module.exports = { main, play, lint, loadProject, parseScreen, match, interpolate, labelPattern, dataFor, retryStall, NeedsData, SessionLost };
