@@ -310,6 +310,13 @@ function pageSource(get, pause = () => {}, tries = 3) {
 function imeShown(dump) { return /\bmInputShown=true\b/.test(String(dump || '')); }
 // Keyevents that empty a focused Android field: the tap that focused it can
 // leave the cursor mid-text, so jump to the end (MOVE_END) before deleting.
+// A position tap. On Android it is a real adb touch: Appium's pointer action
+// waits for the UI to go idle, which never happens while a live Google map is
+// on screen, so the call stalls and the session looks lost.
+function touchCommand(platform, serialNo, x, y) {
+  if (platform === 'android') return { cmd: 'adb', args: ['-s', serialNo, 'shell', 'input', 'tap', String(Math.round(x)), String(Math.round(y))] };
+  return { cmd: 'driver', args: ['tap', '--x', String(x), '--y', String(y)] };
+}
 function clearKeyBatches(deletes = 60, batch = 30) {
   const out = [];
   for (let left = deletes; left > 0; left -= batch) out.push(Array(Math.min(batch, left)).fill('67'));
@@ -371,6 +378,10 @@ function realDevice(root) {
     platform: () => session().platform,
     source: () => pageSource(() => http('GET', '/source'), () => execFileSync('sleep', ['2'])),
     tap: (x, y) => run(['tap', '--x', String(x), '--y', String(y)]),
+    touch: (x, y) => {
+      const c = touchCommand(session().platform, session().platform === 'android' ? serial() : null, x, y);
+      return c.cmd === 'adb' ? execFileSync('adb', c.args, { encoding: 'utf8' }) : run(c.args);
+    },
     type: (x, y, { text, credential }) => {
       if (x !== null) return run(['input', '--x', String(x), '--y', String(y), ...(credential ? ['--credential', credential] : ['--text', text])]);
       // "into": null types into the field that has the focus now.
@@ -620,7 +631,7 @@ function runStep(step, ctx, depth) {
   }
   if (step.tapAt !== undefined) {
     const p = step.tapAt;
-    d.tap(Number(p.x), Number(p.y));
+    (d.touch || d.tap)(Number(p.x), Number(p.y));
     ctx.screen = null;
     return;
   }
@@ -1016,4 +1027,4 @@ if (require.main === module) {
   try { process.exitCode = main(process.argv.slice(2)); } catch (e) { console.error('ERROR: ' + e.message); process.exitCode = 1; }
 }
 
-module.exports = { main, play, lint, loadProject, parseScreen, match, interpolate, labelPattern, dataFor, retryStall, imeShown, clearKeyBatches, pageSource, NeedsData, SessionLost };
+module.exports = { main, play, lint, loadProject, parseScreen, match, interpolate, labelPattern, dataFor, retryStall, imeShown, clearKeyBatches, touchCommand, pageSource, NeedsData, SessionLost };

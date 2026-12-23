@@ -164,6 +164,10 @@ try {
   assert.equal(batches[0][0], '123');
   assert.equal(batches.flat().filter(k => k === '67').length, 60);
   assert(batches.every(b => b.length <= 31));
+  // tapAt on Android is an adb touch (no Appium idle wait under a live map);
+  // iOS keeps the driver tap.
+  assert.deepEqual(S.touchCommand('android', 'emulator-5556', 938, 193), { cmd: 'adb', args: ['-s', 'emulator-5556', 'shell', 'input', 'tap', '938', '193'] });
+  assert.deepEqual(S.touchCommand('ios', null, 340, 135), { cmd: 'driver', args: ['tap', '--x', '340', '--y', '135'] });
   // Page source: a busy UI thread ("root AccessibilityNodeInfo" timeout) is
   // asked again; other errors and the last try fail.
   const busy = { value: { error: 'unknown error', message: 'Timed out after 21303ms waiting for the root AccessibilityNodeInfo in the active window.' } };
