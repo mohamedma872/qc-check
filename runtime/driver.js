@@ -649,9 +649,13 @@ async function cmdInput(opts) {
   } else {
     // Tap to focus, then type into whatever took the focus.
     await pointerAt(sessionId, tgt.x, tgt.y, 60);
-    await new Promise(r => setTimeout(r, 400));
-    const active = await appiumRequest('GET', `/session/${sessionId}/element/active`);
-    el = active.value && getElementId(active.value) ? active.value : null;
+    // A Flutter field can take the focus a moment after the tap (the keyboard
+    // animates in first), so poll for it for up to 2.5 s.
+    for (let waited = 0; !el && waited < 2500; waited += 300) {
+      await new Promise(r => setTimeout(r, 300));
+      const active = await appiumRequest('GET', `/session/${sessionId}/element/active`);
+      el = active.value && getElementId(active.value) ? active.value : null;
+    }
     if (!el) {
       console.error(`ERROR: tapped ${tgt.label} but no field took the focus. Check the coordinates with dump-tree.js.`);
       process.exit(1);
@@ -693,10 +697,15 @@ async function cmdSwipe({ direction }) {
   const cx = Math.floor(width / 2);
   const cy = Math.floor(height / 2);
   const delta = Math.floor(height * 0.35);
+  // Vertical drags stay clear of the bottom 30% and the top 25%: a sticky
+  // bottom bar (Checkout, tab bar) or a fixed header there swallows a drag
+  // that starts on it, and the list under it never scrolls.
+  const top = Math.floor(height * 0.25);
+  const bottom = Math.floor(height * 0.70);
 
   const vectors = {
-    up:    [cx, cy + delta, cx, cy - delta],
-    down:  [cx, cy - delta, cx, cy + delta],
+    up:    [cx, bottom, cx, top],
+    down:  [cx, top + Math.floor(height * 0.05), cx, bottom + Math.floor(height * 0.05)],
     left:  [cx + delta, cy, cx - delta, cy],
     right: [cx - delta, cy, cx + delta, cy],
   };

@@ -284,6 +284,57 @@ try {
   assert.equal(S.main(['lint'], { out: () => {}, root }), 0);
   assert.equal(S.main(['run', 'nope', '--platform', 'android', '--locale', 'en'], { device: fakePhone(), out: () => {}, root }) !== 0, true);
 
+  // A restart that also carries "wait" restarts first, then waits.
+  write('qc.scripts/add-to-cart.json', { ...addToCart, setup: [], steps: [{ restart: true, wait: 5000 }, { shot: 'after' }], teardown: [] });
+  const restarted = fakePhone('cart');
+  S.play(S.loadProject(root), 'add-to-cart', { platform: 'android', locale: 'en', device: restarted, runDir });
+  assert.ok(restarted.calls.some(c => c[0] === 'restart'), 'restart with wait restarts the app');
+
+  // A manual step in the setup blocks the row instead of playing on.
+  write('qc.scripts/add-to-cart.json', { ...addToCart, setup: [{ manual: 'install the app fresh' }], steps: [{ tap: '@add_to_cart' }], teardown: [] });
+  const manualSetup = S.play(S.loadProject(root), 'add-to-cart', { platform: 'android', locale: 'en', device: fakePhone(), runDir });
+  assert.equal(manualSetup.script.outcome, 'blocked');
+  assert.match(manualSetup.script.reason, /setup needs a person first: install the app fresh/);
+
+  // "enter" uses the phone's own Return when it has one (a newline on iOS).
+  write('qc.scripts/add-to-cart.json', { ...addToCart, setup: [], steps: [{ type: 'pan', into: null, enter: true }, { shot: 'x' }], teardown: [] });
+  const base = fakePhone();
+  const entering = { ...base, enter: () => base.calls.push(['enter']) };
+  S.play(S.loadProject(root), 'add-to-cart', { platform: 'ios', locale: 'en', device: entering, runDir });
+  assert.ok(base.calls.some(c => c[0] === 'enter'), 'enter is used');
+  assert.ok(!base.calls.some(c => c[0] === 'key'), 'no Android ENTER key on iOS');
+
+  // The project's "ensure-locale" flow runs before every journey.
+  write('qc.scripts/flows.locale.json', { 'ensure-locale': [{ note: 'language ${locale} checked' }] });
+  write('qc.scripts/add-to-cart.json', { ...addToCart, setup: [], steps: [{ shot: 'x' }], teardown: [] });
+  const localeRow = S.play(S.loadProject(root), 'add-to-cart', { platform: 'android', locale: 'en', device: fakePhone(), runDir });
+  assert.match(localeRow.business.note, /language en checked/);
+  fs.rmSync(path.join(root, 'qc.scripts', 'flows.locale.json'));
+
+  // A journey past its time limit stops instead of waiting forever.
+  write('qc.scripts/add-to-cart.json', { ...addToCart, timeLimit: 0.0005, setup: [], steps: [{ waitFor: '^Never shown$', timeout: 60000 }], teardown: [] });
+  const slow = { ...fakePhone(), sleep: ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(ms, 10)) };
+  const timed = S.play(S.loadProject(root), 'add-to-cart', { platform: 'android', locale: 'en', device: slow, runDir });
+  assert.equal(timed.script.outcome, 'failed');
+  assert.match(timed.script.reason, /time limit/);
+
+  // A lost Appium session stops the batch: nothing is saved over the earlier
+  // row, and the rest of the batch is printed to run again.
+  write('qc.scripts/add-to-cart.json', addToCart);
+  write('qc.scripts/second.json', { ...addToCart, id: 'second', steps: [{ shot: 'x' }] });
+  const keptFile = path.join(runDir, 'rows', 'android-add-to-cart-en.json');
+  const kept = fs.readFileSync(keptFile, 'utf8');
+  const gone = { ...fakePhone(), source: () => { throw new S.SessionLost('invalid session id'); } };
+  const stopOut = [];
+  process.env.QC_RUN_DIR = runDir;
+  const stopCode = S.main(['run', 'add-to-cart,second', '--platform', 'android', '--locale', 'en', '--row'], { device: gone, out: l => stopOut.push(l), root });
+  delete process.env.QC_RUN_DIR;
+  assert.equal(stopCode, 2);
+  assert.equal(fs.readFileSync(keptFile, 'utf8'), kept, 'the earlier row is not overwritten');
+  assert.ok(!fs.existsSync(path.join(runDir, 'rows', 'android-second-en.json')), 'later journeys are not played');
+  assert.match(stopOut.join('\n'), /STOPPED: the Appium session is gone[\s\S]*run add-to-cart,second --platform android --locale en --row/);
+  fs.rmSync(path.join(root, 'qc.scripts', 'second.json'));
+
   console.log('uat-script: all assertions passed');
 } finally {
   fs.rmSync(root, { recursive: true, force: true });

@@ -439,6 +439,14 @@ function capsFor(profile, flavor) {
     'appium:fullReset': false,
     'appium:autoGrantPermissions': true,
     'appium:newCommandTimeout': timeout,
+    // A loaded host (several emulators, swap) needs longer than the 30 s and
+    // 20 s defaults to start the UiAutomator2 server and run adb commands.
+    'appium:uiautomator2ServerLaunchTimeout': 90000,
+    'appium:adbExecTimeout': 60000,
+    // UiAutomator2 waits up to 10 s for the UI to be idle before every page
+    // source; a spinning loader or an auto-scrolling carousel is never idle,
+    // so each read stalls and often times out. Read the screen as it is.
+    'appium:settings[waitForIdleTimeout]': 0,
     // Per-repo port for the UiAutomator2 server, for the same reason as above.
     'appium:systemPort': 8200 + portSlot(cfg.repoRoot),
   };
