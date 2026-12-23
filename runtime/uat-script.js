@@ -291,6 +291,9 @@ function retryStall(fn, tries = 2) {
   }
 }
 
+// "dumpsys input_method" -> is the soft keyboard on screen?
+function imeShown(dump) { return /\bmInputShown=true\b/.test(String(dump || '')); }
+
 // The real phone, through driver.js and Appium. Tests pass their own.
 function realDevice(root) {
   const qc = __dirname;
@@ -380,6 +383,15 @@ function realDevice(root) {
         const r = http('POST', '/execute/sync', { script: 'mobile: hideKeyboard',
           args: [{ keys: ['Done', 'done', 'Return', 'return', 'Search', 'search', 'Go', 'go', 'Next', 'next', '\u2713'] }] });
         if (!(r.value && r.value.error)) return;
+      }
+      if (session().platform !== 'ios') {
+        // Appium's hide_keyboard sends ESCAPE, then BACK while the keyboard
+        // still looks open. Flutter reads ESCAPE as "dismiss": it closed the
+        // card sheet and the recipient sheet, and BACK then left Checkout.
+        // A single BACK while the keyboard is up only closes the keyboard.
+        const ime = execFileSync('adb', ['-s', serial(), 'shell', 'dumpsys', 'input_method'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+        if (imeShown(ime)) execFileSync('adb', ['-s', serial(), 'shell', 'input', 'keyevent', '4']);
+        return;
       }
       try { http('POST', '/appium/device/hide_keyboard', {}); } catch (e) { if (e instanceof SessionLost) throw e; /* no keyboard */ }
     },
@@ -986,4 +998,4 @@ if (require.main === module) {
   try { process.exitCode = main(process.argv.slice(2)); } catch (e) { console.error('ERROR: ' + e.message); process.exitCode = 1; }
 }
 
-module.exports = { main, play, lint, loadProject, parseScreen, match, interpolate, labelPattern, dataFor, retryStall, NeedsData, SessionLost };
+module.exports = { main, play, lint, loadProject, parseScreen, match, interpolate, labelPattern, dataFor, retryStall, imeShown, NeedsData, SessionLost };

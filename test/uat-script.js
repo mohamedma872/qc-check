@@ -155,6 +155,9 @@ try {
   calls = 0;
   assert.throws(() => S.retryStall(() => { calls++; throw Object.assign(new Error('x'), { status: 7, stderr: 'curl: (7) Failed to connect' }); }), /x/);
   assert.equal(calls, 1);
+  // Android keyboard state from dumpsys input_method.
+  assert.equal(S.imeShown('  mInputShown=true mShowRequested=true'), true);
+  assert.equal(S.imeShown('  mInputShown=false'), false);
   // iOS: accessibility labels, invisible elements dropped.
   const ios = S.parseScreen('<XCUIElementTypeApplication x="0" y="0" width="402" height="874">' +
     '<XCUIElementTypeButton label="Add to cart" name="Add to cart" enabled="true" visible="true" x="20" y="700" width="360" height="50"/>' +
