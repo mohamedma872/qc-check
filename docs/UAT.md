@@ -435,6 +435,20 @@ To add or rewrite write-ups after a batch, edit `report` in the row files
 and run `node qc/uat.js write-ups`: it copies them into the batch without
 observing again, so no result changes.
 
+The write-ups go into the shared files too:
+
+- `report.md` (and the QA export) ends with a **Write-ups** section: every
+  write-up as Markdown, problems first, then what couldn't be checked, then
+  what passed.
+- The tracker drafts in `jira/<KEY>.md` carry the write-ups of what failed or
+  couldn't be checked, ready to paste into an issue.
+- The one-page summary for product shows, under each critical and major
+  problem, how to see it again: what to set up first and the numbered steps.
+  Rule and ticket ids stay out of it, like every other id there.
+
+Re-run `node qc/uat.js report` and `node qc/uat.js export` after adding
+write-ups to an older batch.
+
 ### Optional: security scan with MobSF
 
 [MobSF](https://github.com/MobSF/Mobile-Security-Framework-MobSF) (Mobile
