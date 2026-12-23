@@ -187,6 +187,19 @@ try {
   assert.deepEqual(S.lint(S.loadProject(root)).errors, []);
   fs.rmSync(path.join(root, 'qc.scripts/icons.json'));
 
+  // A step-level "kind" next to a string target narrows the match, like a
+  // step-level "index" does: the tab's icon, not its text above it.
+  const tabsPage = page(node('Sign in', '[0,400][300,500]'),
+    node('Sign in', '[0,500][300,600]').replace('android.view.View', 'android.widget.ImageView'));
+  iconPhone.source = () => tabsPage;
+  write('qc.scripts/tab.json', { steps: [{ tap: '@tab', kind: 'ImageView' }, { tap: { label: '@tab', kind: 'ImageView' } }] });
+  write('qc.scripts/labels.json', { en: { tab: '^Sign in$' }, ar: { tab: '^Sign in$' } });
+  taps.length = 0;
+  const tabRow = S.play(S.loadProject(root), 'tab', { platform: 'android', locale: 'en', device: iconPhone, runDir });
+  assert.equal(tabRow.script.outcome, 'done', tabRow.business.note);
+  assert.deepEqual(taps, [[150, 550], [150, 550]], 'both forms tap the ImageView');
+  fs.rmSync(path.join(root, 'qc.scripts/tab.json'));
+
   // A project on disk: split label and flow files load together.
   write('qc.testdata.json', data);
   write('qc.scripts/labels.json', labels);

@@ -180,9 +180,11 @@ function target(step, ctx) {
   return {
     pattern: labelPattern(spec.label === undefined ? '^$' : spec.label, ctx),
     source: spec.label === undefined ? `${spec.kind || 'element'} with no label` : spec.label,
-    kind: spec.kind ? new RegExp(`^(?:${spec.kind})$`, 'i') : null,
+    // A step-level "kind" / "enabled" (next to a string target) counts like a
+    // step-level "index" does; the target's own value wins.
+    kind: (spec.kind ?? step.kind) ? new RegExp(`^(?:${spec.kind ?? step.kind})$`, 'i') : null,
     index: spec.index !== undefined ? Number(spec.index) : Number(step.index || 0),
-    enabled: spec.enabled,
+    enabled: spec.enabled ?? step.enabled,
     // An element with no label, found by where it sits: inside the card that
     // holds a label, and the one at an edge of it (start/end follow the
     // language's direction).
