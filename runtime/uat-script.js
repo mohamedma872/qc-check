@@ -168,7 +168,7 @@ function labelPattern(spec, ctx) {
   if (typeof spec !== 'string') throw new Error('a label must be text, got ' + JSON.stringify(spec));
   const raw = interpolate(spec, ctx, { regex: true });
   const withKeys = raw.replace(/(^|\|)@([A-Za-z]\w*)/g, (_, bar, key) => `${bar}(?:${labelSource(key, ctx)})`);
-  return new RegExp(withKeys, 'iu');
+  return new RegExp(withKeys.normalize('NFC'), 'iu');
 }
 
 function target(step, ctx) {
@@ -214,9 +214,11 @@ function decode(s) {
     .replace(/&amp;/g, '&');
 }
 
+// NFC: Flutter writes Arabic marks as shadda + fatha, an editor (and iOS)
+// as fatha + shadda; both sides are compared in one canonical order.
 function attr(s, name) {
   const m = s.match(new RegExp(`\\s${name}="([^"]*)"`));
-  return m ? decode(m[1]) : '';
+  return m ? decode(m[1]).normalize('NFC') : '';
 }
 
 const SYSTEM_PACKAGE = /^(?:com\.android\.systemui)$/;

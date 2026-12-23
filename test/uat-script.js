@@ -144,6 +144,10 @@ try {
   assert.deepEqual([pdp[0].cx, pdp[0].cy], [540, 1250]);
   const merged = S.match(S.parseScreen(screens.pdp), { pattern: /Add to cart/iu, index: 0 });
   assert.equal(merged[0].label, 'Add to cart', 'the button before the card that holds its text');
+  // Arabic marks in either order: the app's shadda + fatha matches a label
+  // typed as fatha + shadda.
+  const marks = S.parseScreen(page(node('\u0627\u0644\u062f\u0639\u0645, \u0645\u0635\u063a\u0651\u064e\u0631', '[0,300][1080,400]')));
+  assert.equal(S.match(marks, { pattern: S.labelPattern('^\u0627\u0644\u062f\u0639\u0645, \u0645\u0635\u063a\u064e\u0651\u0631$', ctx), index: 0 }).length, 1);
   // iOS: accessibility labels, invisible elements dropped.
   const ios = S.parseScreen('<XCUIElementTypeApplication x="0" y="0" width="402" height="874">' +
     '<XCUIElementTypeButton label="Add to cart" name="Add to cart" enabled="true" visible="true" x="20" y="700" width="360" height="50"/>' +
