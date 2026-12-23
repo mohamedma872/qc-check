@@ -308,6 +308,14 @@ function pageSource(get, pause = () => {}, tries = 3) {
 
 // "dumpsys input_method" -> is the soft keyboard on screen?
 function imeShown(dump) { return /\bmInputShown=true\b/.test(String(dump || '')); }
+// Keyevents that empty a focused Android field: the tap that focused it can
+// leave the cursor mid-text, so jump to the end (MOVE_END) before deleting.
+function clearKeyBatches(deletes = 60, batch = 30) {
+  const out = [];
+  for (let left = deletes; left > 0; left -= batch) out.push(Array(Math.min(batch, left)).fill('67'));
+  out[0].unshift('123');
+  return out;
+}
 
 // The real phone, through driver.js and Appium. Tests pass their own.
 function realDevice(root) {
@@ -373,7 +381,7 @@ function realDevice(root) {
     enter: () => (session().platform === 'ios' ? typeActive('\n') : run(['key', '--code', 'ENTER'])),
     // Real key presses: some web forms (card fields) ignore Appium's set-text.
     keys: text => execFileSync('adb', ['-s', serial(), 'shell', 'input', 'text', String(text).replace(/ /g, '%s')], { encoding: 'utf8' }),
-    clearField: () => { for (let i = 0; i < 2; i++) execFileSync('adb', ['-s', serial(), 'shell', 'input', 'keyevent', ...Array(30).fill('67')]); },
+    clearField: () => { for (const keys of clearKeyBatches()) execFileSync('adb', ['-s', serial(), 'shell', 'input', 'keyevent', ...keys]); },
     swipe: dir => run(['swipe', '--direction', dir]),
     // iOS has no back key and Flutter's app-bar arrow has no label there:
     // swipe in from the leading screen edge, as a person does.
@@ -1008,4 +1016,4 @@ if (require.main === module) {
   try { process.exitCode = main(process.argv.slice(2)); } catch (e) { console.error('ERROR: ' + e.message); process.exitCode = 1; }
 }
 
-module.exports = { main, play, lint, loadProject, parseScreen, match, interpolate, labelPattern, dataFor, retryStall, imeShown, pageSource, NeedsData, SessionLost };
+module.exports = { main, play, lint, loadProject, parseScreen, match, interpolate, labelPattern, dataFor, retryStall, imeShown, clearKeyBatches, pageSource, NeedsData, SessionLost };

@@ -158,6 +158,12 @@ try {
   // Android keyboard state from dumpsys input_method.
   assert.equal(S.imeShown('  mInputShown=true mShowRequested=true'), true);
   assert.equal(S.imeShown('  mInputShown=false'), false);
+  // Clearing a field moves the cursor to the end first (a tap can leave it
+  // mid-text, so plain deletes kept the start of a pre-filled value).
+  const batches = S.clearKeyBatches();
+  assert.equal(batches[0][0], '123');
+  assert.equal(batches.flat().filter(k => k === '67').length, 60);
+  assert(batches.every(b => b.length <= 31));
   // Page source: a busy UI thread ("root AccessibilityNodeInfo" timeout) is
   // asked again; other errors and the last try fail.
   const busy = { value: { error: 'unknown error', message: 'Timed out after 21303ms waiting for the root AccessibilityNodeInfo in the active window.' } };
