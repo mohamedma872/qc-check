@@ -446,7 +446,11 @@ function releaseSection(p, overall, rows, live, names, open, CATEGORIES) {
   let text;
   if (p.status === 'done') {
     if (overall === 'PASS') { cls = 'ok'; head = 'Yes. Every check passed.'; text = 'Every journey works on every phone and language tested.'; }
-    else if (overall === 'FAIL') { cls = 'bad'; head = crit ? `No. ${plural(crit, 'bug')} ${crit === 1 ? 'blocks' : 'block'} the release.` : `No. ${plural(maj, 'bug')} must be fixed first.`; text = 'The bugs to fix are listed below, the worst first.'; }
+    else if (overall === 'FAIL' && !groups.length) {
+      // Failed checks with no bug filed yet: the answer waits for triage, it is not "0 bugs".
+      cls = 'warn'; head = "Not yet. Triage isn't finished.";
+      text = `${plural(n('fail'), 'check')} found a problem, but none is filed as a bug yet. Sort them into app bugs, test data and script faults, and this answer will update.`;
+    } else if (overall === 'FAIL') { cls = 'bad'; head = crit ? `No. ${plural(crit, 'bug')} ${crit === 1 ? 'blocks' : 'block'} the release.` : `No. ${plural(maj || min, 'bug')} must be fixed first.`; text = 'The bugs to fix are listed below, the worst first.'; }
     else { cls = 'warn'; head = 'Not yet. A decision is needed.'; text = `${plural(open || 1, 'thing')} need${open === 1 ? 's' : ''} an answer from the team before this can be accepted.`; }
   } else {
     head = `Not yet. Testing is ${pct}% done.`;
