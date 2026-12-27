@@ -168,7 +168,7 @@ function labelPattern(spec, ctx) {
   if (typeof spec !== 'string') throw new Error('a label must be text, got ' + JSON.stringify(spec));
   const raw = interpolate(spec, ctx, { regex: true });
   const withKeys = raw.replace(/(^|\|)@([A-Za-z]\w*)/g, (_, bar, key) => `${bar}(?:${labelSource(key, ctx)})`);
-  return new RegExp(withKeys, 'iu');
+  return new RegExp(withKeys.normalize('NFC'), 'iu');
 }
 
 function target(step, ctx) {
@@ -180,9 +180,11 @@ function target(step, ctx) {
   return {
     pattern: labelPattern(spec.label === undefined ? '^$' : spec.label, ctx),
     source: spec.label === undefined ? `${spec.kind || 'element'} with no label` : spec.label,
-    kind: spec.kind ? new RegExp(`^(?:${spec.kind})$`, 'i') : null,
+    // A step-level "kind" / "enabled" (next to a string target) counts like a
+    // step-level "index" does; the target's own value wins.
+    kind: (spec.kind ?? step.kind) ? new RegExp(`^(?:${spec.kind ?? step.kind})$`, 'i') : null,
     index: spec.index !== undefined ? Number(spec.index) : Number(step.index || 0),
-    enabled: spec.enabled,
+    enabled: spec.enabled ?? step.enabled,
     // An element with no label, found by where it sits: inside the card that
     // holds a label, and the one at an edge of it (start/end follow the
     // language's direction).
@@ -214,9 +216,11 @@ function decode(s) {
     .replace(/&amp;/g, '&');
 }
 
+// NFC: Flutter writes Arabic marks as shadda + fatha, an editor (and iOS)
+// as fatha + shadda; both sides are compared in one canonical order.
 function attr(s, name) {
   const m = s.match(new RegExp(`\\s${name}="([^"]*)"`));
-  return m ? decode(m[1]) : '';
+  return m ? decode(m[1]).normalize('NFC') : '';
 }
 
 const SYSTEM_PACKAGE = /^(?:com\.android\.systemui)$/;
@@ -278,6 +282,48 @@ function match(els, t) {
 
 // --- The phone ---------------------------------------------------------------
 
+// curl exit 28 (operation timed out): Appium or the phone stalled, the
+// session is usually still there. Other errors (refused, ...) are not retried.
+function retryStall(fn, tries = 2) {
+  for (let i = 1; ; i++) {
+    try { return fn(); } catch (e) {
+      const stalled = e.status === 28 || /\(28\)|timed out/i.test(String(e.stderr || ''));
+      if (!stalled || i >= tries) throw e;
+    }
+  }
+}
+
+// GET /source, tried again when UiAutomator2 could not reach the window's
+// root node in time (a busy UI thread: a carousel or an animation). Any other
+// answer that is not a page fails at once.
+function pageSource(get, pause = () => {}, tries = 3) {
+  for (let i = 1; ; i++) {
+    const r = get();
+    if (typeof r.value === 'string') return r.value;
+    const msg = JSON.stringify(r).slice(0, 200);
+    if (i >= tries || !/root AccessibilityNodeInfo|hogging the main UI/i.test(msg)) throw new Error('no page source: ' + msg);
+    pause();
+  }
+}
+
+// "dumpsys input_method" -> is the soft keyboard on screen?
+function imeShown(dump) { return /\bmInputShown=true\b/.test(String(dump || '')); }
+// Keyevents that empty a focused Android field: the tap that focused it can
+// leave the cursor mid-text, so jump to the end (MOVE_END) before deleting.
+// A position tap. On Android it is a real adb touch: Appium's pointer action
+// waits for the UI to go idle, which never happens while a live Google map is
+// on screen, so the call stalls and the session looks lost.
+function touchCommand(platform, serialNo, x, y) {
+  if (platform === 'android') return { cmd: 'adb', args: ['-s', serialNo, 'shell', 'input', 'tap', String(Math.round(x)), String(Math.round(y))] };
+  return { cmd: 'driver', args: ['tap', '--x', String(x), '--y', String(y)] };
+}
+function clearKeyBatches(deletes = 60, batch = 30) {
+  const out = [];
+  for (let left = deletes; left > 0; left -= batch) out.push(Array(Math.min(batch, left)).fill('67'));
+  out[0].unshift('123');
+  return out;
+}
+
 // The real phone, through driver.js and Appium. Tests pass their own.
 function realDevice(root) {
   const qc = __dirname;
@@ -292,8 +338,10 @@ function realDevice(root) {
     const s = session();
     let out;
     try {
-      out = execFileSync('curl', ['-sS', '-m', '60', '-X', method, `http://${s.host || '127.0.0.1'}:${s.port || 4723}/session/${s.sessionId}${p}`,
-        '-H', 'Content-Type: application/json', ...(body ? ['-d', JSON.stringify(body)] : [])], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+      // A loaded host can stall one call past curl's 60 s; try once more
+      // before calling the session lost.
+      out = retryStall(() => execFileSync('curl', ['-sS', '-m', '60', '-X', method, `http://${s.host || '127.0.0.1'}:${s.port || 4723}/session/${s.sessionId}${p}`,
+        '-H', 'Content-Type: application/json', ...(body ? ['-d', JSON.stringify(body)] : [])], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }));
     } catch (e) {
       throw new SessionLost(`Appium is not reachable (${String(e.stderr || e.message).trim().slice(0, 120)})`);
     }
@@ -328,12 +376,12 @@ function realDevice(root) {
   }
   return {
     platform: () => session().platform,
-    source: () => {
-      const r = http('GET', '/source');
-      if (typeof r.value !== 'string') throw new Error('no page source: ' + JSON.stringify(r).slice(0, 200));
-      return r.value;
-    },
+    source: () => pageSource(() => http('GET', '/source'), () => execFileSync('sleep', ['2'])),
     tap: (x, y) => run(['tap', '--x', String(x), '--y', String(y)]),
+    touch: (x, y) => {
+      const c = touchCommand(session().platform, session().platform === 'android' ? serial() : null, x, y);
+      return c.cmd === 'adb' ? execFileSync('adb', c.args, { encoding: 'utf8' }) : run(c.args);
+    },
     type: (x, y, { text, credential }) => {
       if (x !== null) return run(['input', '--x', String(x), '--y', String(y), ...(credential ? ['--credential', credential] : ['--text', text])]);
       // "into": null types into the field that has the focus now.
@@ -344,7 +392,7 @@ function realDevice(root) {
     enter: () => (session().platform === 'ios' ? typeActive('\n') : run(['key', '--code', 'ENTER'])),
     // Real key presses: some web forms (card fields) ignore Appium's set-text.
     keys: text => execFileSync('adb', ['-s', serial(), 'shell', 'input', 'text', String(text).replace(/ /g, '%s')], { encoding: 'utf8' }),
-    clearField: () => { for (let i = 0; i < 2; i++) execFileSync('adb', ['-s', serial(), 'shell', 'input', 'keyevent', ...Array(30).fill('67')]); },
+    clearField: () => { for (const keys of clearKeyBatches()) execFileSync('adb', ['-s', serial(), 'shell', 'input', 'keyevent', ...keys]); },
     swipe: dir => run(['swipe', '--direction', dir]),
     // iOS has no back key and Flutter's app-bar arrow has no label there:
     // swipe in from the leading screen edge, as a person does.
@@ -365,6 +413,15 @@ function realDevice(root) {
         const r = http('POST', '/execute/sync', { script: 'mobile: hideKeyboard',
           args: [{ keys: ['Done', 'done', 'Return', 'return', 'Search', 'search', 'Go', 'go', 'Next', 'next', '\u2713'] }] });
         if (!(r.value && r.value.error)) return;
+      }
+      if (session().platform !== 'ios') {
+        // Appium's hide_keyboard sends ESCAPE, then BACK while the keyboard
+        // still looks open. Flutter reads ESCAPE as "dismiss": it closed the
+        // card sheet and the recipient sheet, and BACK then left Checkout.
+        // A single BACK while the keyboard is up only closes the keyboard.
+        const ime = execFileSync('adb', ['-s', serial(), 'shell', 'dumpsys', 'input_method'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+        if (imeShown(ime)) execFileSync('adb', ['-s', serial(), 'shell', 'input', 'keyevent', '4']);
+        return;
       }
       try { http('POST', '/appium/device/hide_keyboard', {}); } catch (e) { if (e instanceof SessionLost) throw e; /* no keyboard */ }
     },
@@ -545,10 +602,9 @@ function runStep(step, ctx, depth) {
     if (cond.platform) ok = ok && [].concat(cond.platform).includes(ctx.platform);
     if (cond.locale) ok = ok && [].concat(cond.locale).includes(ctx.locale);
     if (cond.has) { try { interpolate('${' + cond.has + '}', ctx); } catch (e) { if (e instanceof NeedsData) ok = false; else throw e; } }
-    if (ok && (cond.see || cond.notSee)) {
-      const hit = find(ctx, target({ expect: cond.see || cond.notSee }, ctx), { timeout: Number(cond.timeout || 0) });
-      ok = cond.see ? Boolean(hit) : !hit;
-    }
+    // "see" and "notSee" together must both hold (the timeout waits for "see").
+    if (ok && cond.see) ok = Boolean(find(ctx, target({ expect: cond.see }, ctx), { timeout: Number(cond.timeout || 0) }));
+    if (ok && cond.notSee) ok = !find(ctx, target({ expect: cond.notSee }, ctx), { timeout: cond.see ? 0 : Number(cond.timeout || 0) });
     runSteps(ok ? step.then : step.else, ctx, depth + 1);
     return;
   }
@@ -575,7 +631,7 @@ function runStep(step, ctx, depth) {
   }
   if (step.tapAt !== undefined) {
     const p = step.tapAt;
-    d.tap(Number(p.x), Number(p.y));
+    (d.touch || d.tap)(Number(p.x), Number(p.y));
     ctx.screen = null;
     return;
   }
@@ -971,4 +1027,4 @@ if (require.main === module) {
   try { process.exitCode = main(process.argv.slice(2)); } catch (e) { console.error('ERROR: ' + e.message); process.exitCode = 1; }
 }
 
-module.exports = { main, play, lint, loadProject, parseScreen, match, interpolate, labelPattern, dataFor, NeedsData, SessionLost };
+module.exports = { main, play, lint, loadProject, parseScreen, match, interpolate, labelPattern, dataFor, retryStall, imeShown, clearKeyBatches, touchCommand, pageSource, NeedsData, SessionLost };

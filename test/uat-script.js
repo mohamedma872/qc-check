@@ -144,6 +144,43 @@ try {
   assert.deepEqual([pdp[0].cx, pdp[0].cy], [540, 1250]);
   const merged = S.match(S.parseScreen(screens.pdp), { pattern: /Add to cart/iu, index: 0 });
   assert.equal(merged[0].label, 'Add to cart', 'the button before the card that holds its text');
+  // Arabic marks in either order: the app's shadda + fatha matches a label
+  // typed as fatha + shadda.
+  const marks = S.parseScreen(page(node('\u0627\u0644\u062f\u0639\u0645, \u0645\u0635\u063a\u0651\u064e\u0631', '[0,300][1080,400]')));
+  assert.equal(S.match(marks, { pattern: S.labelPattern('^\u0627\u0644\u062f\u0639\u0645, \u0645\u0635\u063a\u064e\u0651\u0631$', ctx), index: 0 }).length, 1);
+  // One stalled Appium call (curl exit 28) is tried again; a refused one is not.
+  let calls = 0;
+  assert.equal(S.retryStall(() => { if (++calls === 1) throw Object.assign(new Error('x'), { status: 28, stderr: 'curl: (28) Operation timed out' }); return 'ok'; }), 'ok');
+  assert.equal(calls, 2);
+  calls = 0;
+  assert.throws(() => S.retryStall(() => { calls++; throw Object.assign(new Error('x'), { status: 7, stderr: 'curl: (7) Failed to connect' }); }), /x/);
+  assert.equal(calls, 1);
+  // Android keyboard state from dumpsys input_method.
+  assert.equal(S.imeShown('  mInputShown=true mShowRequested=true'), true);
+  assert.equal(S.imeShown('  mInputShown=false'), false);
+  // Clearing a field moves the cursor to the end first (a tap can leave it
+  // mid-text, so plain deletes kept the start of a pre-filled value).
+  const batches = S.clearKeyBatches();
+  assert.equal(batches[0][0], '123');
+  assert.equal(batches.flat().filter(k => k === '67').length, 60);
+  assert(batches.every(b => b.length <= 31));
+  // tapAt on Android is an adb touch (no Appium idle wait under a live map);
+  // iOS keeps the driver tap.
+  assert.deepEqual(S.touchCommand('android', 'emulator-5556', 938, 193), { cmd: 'adb', args: ['-s', 'emulator-5556', 'shell', 'input', 'tap', '938', '193'] });
+  assert.deepEqual(S.touchCommand('ios', null, 340, 135), { cmd: 'driver', args: ['tap', '--x', '340', '--y', '135'] });
+  // Page source: a busy UI thread ("root AccessibilityNodeInfo" timeout) is
+  // asked again; other errors and the last try fail.
+  const busy = { value: { error: 'unknown error', message: 'Timed out after 21303ms waiting for the root AccessibilityNodeInfo in the active window.' } };
+  let asks = 0;
+  let pauses = 0;
+  assert.equal(S.pageSource(() => (++asks < 3 ? busy : { value: '<hierarchy/>' }), () => pauses++), '<hierarchy/>');
+  assert.deepEqual([asks, pauses], [3, 2]);
+  asks = 0;
+  assert.throws(() => S.pageSource(() => { asks++; return busy; }), /no page source/);
+  assert.equal(asks, 3);
+  asks = 0;
+  assert.throws(() => S.pageSource(() => { asks++; return { value: { error: 'invalid session id' } }; }), /no page source/);
+  assert.equal(asks, 1, 'a lost session is not retried');
   // iOS: accessibility labels, invisible elements dropped.
   const ios = S.parseScreen('<XCUIElementTypeApplication x="0" y="0" width="402" height="874">' +
     '<XCUIElementTypeButton label="Add to cart" name="Add to cart" enabled="true" visible="true" x="20" y="700" width="360" height="50"/>' +
@@ -172,6 +209,30 @@ try {
   }
   assert.deepEqual(S.lint(S.loadProject(root)).errors, []);
   fs.rmSync(path.join(root, 'qc.scripts/icons.json'));
+
+  // A step-level "kind" next to a string target narrows the match, like a
+  // step-level "index" does: the tab's icon, not its text above it.
+  const tabsPage = page(node('Sign in', '[0,400][300,500]'),
+    node('Sign in', '[0,500][300,600]').replace('android.view.View', 'android.widget.ImageView'));
+  iconPhone.source = () => tabsPage;
+  write('qc.scripts/tab.json', { steps: [{ tap: '@tab', kind: 'ImageView' }, { tap: { label: '@tab', kind: 'ImageView' } }] });
+  write('qc.scripts/labels.json', { en: { tab: '^Sign in$' }, ar: { tab: '^Sign in$' } });
+  taps.length = 0;
+  const tabRow = S.play(S.loadProject(root), 'tab', { platform: 'android', locale: 'en', device: iconPhone, runDir });
+  assert.equal(tabRow.script.outcome, 'done', tabRow.business.note);
+  assert.deepEqual(taps, [[150, 550], [150, 550]], 'both forms tap the ImageView');
+  fs.rmSync(path.join(root, 'qc.scripts/tab.json'));
+
+  // "if" with both "see" and "notSee": both must hold.
+  write('qc.scripts/both.json', { steps: [
+    { if: { see: '@tab', notSee: '@tab' }, then: [{ tapAt: { x: 1, y: 1 } }], else: [{ tapAt: { x: 2, y: 2 } }] },
+    { if: { see: '@tab', notSee: '^Nope$' }, then: [{ tapAt: { x: 3, y: 3 } }], else: [{ tapAt: { x: 4, y: 4 } }] },
+    { if: { see: '^Nope$', notSee: '^Nope$' }, then: [{ tapAt: { x: 5, y: 5 } }], else: [{ tapAt: { x: 6, y: 6 } }] }] });
+  taps.length = 0;
+  const bothRow = S.play(S.loadProject(root), 'both', { platform: 'android', locale: 'en', device: iconPhone, runDir });
+  assert.equal(bothRow.script.outcome, 'done', bothRow.business.note);
+  assert.deepEqual(taps, [[2, 2], [3, 3], [6, 6]], 'see and notSee are both checked');
+  fs.rmSync(path.join(root, 'qc.scripts/both.json'));
 
   // A project on disk: split label and flow files load together.
   write('qc.testdata.json', data);
