@@ -725,6 +725,14 @@ test('a journey result shows its test data, screens and problems, linked both wa
   assert.match(bare, /The problem here is not written up yet/);
   assert.match(bare, /1 journey results show a problem that is not written up here yet/);
   assert.doesNotMatch(bare, /No problems found so far/);
+  // A finished run that failed but has no bugs filed waits for triage, never "0 bugs must be fixed".
+  const finished = { ...p, status: 'done', tickets: { LOCAL_FLOW: { ...p.tickets.LOCAL_FLOW, status: 'done', verdict: 'REJECT', flowPlan: [row] } } };
+  const untriaged = dashboard.render(finished, { dir: batch });
+  assert.match(untriaged, /Can we release\?<\/div>\s*<h2>Not yet\. Triage isn(?:'|&#39;)t finished\.<\/h2>/);
+  assert.match(untriaged, /1 check found a problem, but none is filed as a bug yet/);
+  assert.doesNotMatch(untriaged, /0 bugs must be fixed/);
+  finished.tickets.LOCAL_FLOW.issues = [{ id: 'I8', category: 'localization', severity: 'minor', title: 'cart:android:en: typo on the cart', evidence: ['screenshots/001-cart.png'] }];
+  assert.match(dashboard.render(finished, { dir: batch }), /<h2>No\. 1 bug must be fixed first\.<\/h2>/, 'minor-only runs count their minor bugs');
 });
 
 test('a bug seen on several phones or languages counts once', () => {
