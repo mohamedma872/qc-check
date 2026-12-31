@@ -735,6 +735,52 @@ test('a journey result shows its test data, screens and problems, linked both wa
   assert.match(dashboard.render(finished, { dir: batch }), /<h2>No\. 1 bug must be fixed first\.<\/h2>/, 'minor-only runs count their minor bugs');
 });
 
+test('release gates: picked in qc.uat.json, shown met or not under the answer, never changing the verdict', () => {
+  const G = require('../runtime/uat-gates.js');
+  assert.strictEqual(G.normalize({}), null, 'no releaseGates, no gates');
+  const all = G.normalize({ releaseGates: true, criticalJourneys: [{ id: 'buy', funnel: 'cart' }, { id: 'search' }] });
+  assert.deepStrictEqual(all.map(g => g.id), G.DEFAULT_IDS, 'true means the six built-in gates');
+  assert.deepStrictEqual(all.find(g => g.id === 'journeys').journeys, ['cart', 'search'], 'critical journeys by their funnel');
+  assert.deepStrictEqual(G.normalize({ releaseGates: ['bugs', { id: 'platforms', platforms: ['android'], label: 'Android only' }] }),
+    [{ id: 'bugs' }, { id: 'platforms', platforms: ['android'], label: 'Android only' }]);
+  assert.throws(() => G.normalize({ releaseGates: ['bugz'] }), /unknown gate "bugz"/, 'a typo is not a gate that always passes');
+  assert.throws(() => G.normalize({ releaseGates: 'yes' }), /must be true or a list/);
+
+  const { batch } = makeHost();
+  const p = uat.emptyProgress('UAT-LOCAL_FLOW', 'dev');
+  p.order = ['LOCAL_FLOW'];
+  const row = { id: 'cart', platform: 'android', locale: 'en', key: 'cart:android:en',
+    details: { business: { status: 'fail', note: 'Tamara amount wrong', evidence: ['screenshots/001-cart.png'] }, ui: { status: 'pass', evidence: ['screenshots/002-pay.png'] } } };
+  p.tickets.LOCAL_FLOW = { ...uat.newTicket('LOCAL_FLOW'), flowDefs: [{ id: 'cart', name: 'Product to cart' }], flowPlan: [row, { id: 'cart', platform: 'ios', locale: 'en', key: 'cart:ios:en' }],
+    issues: [{ id: 'I7', category: 'functional', severity: 'major', title: 'cart:android:en: Tamara instalments too high', evidence: ['screenshots/001-cart.png'] }] };
+  p.needs = [{ ticket: 'LOCAL_FLOW', note: 'A Tamara sandbox phone', at: '2026-12-22T13:05:00.000Z' }];
+  assert.doesNotMatch(dashboard.render(p, { dir: batch }), /id="gates"/, 'a batch without gates looks as before');
+
+  p.releaseGates = G.normalize({ releaseGates: true, criticalJourneys: [{ id: 'cart' }] });
+  const html = dashboard.render(p, { dir: batch });
+  const at = id => html.indexOf(`id="${id}"`);
+  assert.ok(at('summary') < at('gates') && at('gates') < at('bugs'), 'the gates sit right under the answer');
+  const gates = html.slice(at('gates'), at('bugs'));
+  assert.match(gates, /<span class="pill bad">1 of 6 met so far<\/span>/);
+  assert.match(gates, /<li class="unmet">[^]*?No bug that blocks the release or must be fixed[^]*?<span class="why">1 must fix open · 0 block release<\/span>/);
+  assert.match(gates, /Every planned check ran[^]*?<span class="why">1 of 2 ran · 1 not yet<\/span>/);
+  assert.match(gates, /Tested on every platform[^]*?<span class="why">no check ran on iOS<\/span>/);
+  assert.match(gates, /Critical journeys pass[^]*?<span class="why">Product to cart: Tamara instalments too high<\/span>/);
+  assert.match(gates, /<li class="met">[^]*?Every problem has screenshot evidence[^]*?<span class="why">1 of 1 problem<\/span>/);
+  assert.match(gates, /No open question for the team[^]*?<span class="why">1 waiting since /);
+  assert.match(gates, /<span class="sr"> \(not met\)<\/span>/, 'met or not is read out, not only shown by colour');
+
+  // Finished: the answer stays the verdict's, with the gate count in front of its reason.
+  const done = { ...p, status: 'done', tickets: { LOCAL_FLOW: { ...p.tickets.LOCAL_FLOW, status: 'done', verdict: 'REJECT' } } };
+  const fin = dashboard.render(done, { dir: batch });
+  assert.match(fin, /<h2>No\. 1 bug must be fixed first\.<\/h2>\s*<p>1 of 6 release gates met\. The bugs to fix are listed below/);
+  assert.match(fin, /<span class="pill bad">1 of 6 met<\/span>/);
+
+  const results = dashboard.gatesFor(done, batch);
+  assert.strictEqual(results.filter(r => r.met).length, 1);
+  assert.match(G.format(results), /^Release gates: 1 of 6 met\n {2}NOT MET No bug that blocks/);
+});
+
 test('a bug seen on several phones or languages counts once', () => {
   const issue = (id, row, title, severity = 'minor') => ({ id, ticket: 'LOCAL_FLOW', severity, category: 'localization', title: `${row}: ${title}` });
   const groups = dashboard.bugGroups([

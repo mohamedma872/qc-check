@@ -115,6 +115,8 @@ Usage
                                           row file, default rows/) into the batch without
                                           observing again; then the dashboard shows them
   uat.js dashboard                        rebuild dashboard.html
+  uat.js gates                            re-read releaseGates from qc.uat.json and show each
+                                          gate met or not (they show under "Can we release?")
   uat.js export [--for product|qa|all] [--out <file>]
                                           share the run: product gets one HTML summary (verdict,
                                           journeys, serious problems with a screenshot each; prints
@@ -775,6 +777,9 @@ function initLocked(args, tickets, dir) {
     const uatData = require('./uat-prereqs.js').readUat(cfg.repoRoot || process.cwd()).data || {};
     // eslint-disable-next-line global-require
     p.languages = require('./uat-locale.js').languagesOf({ uat: uatData, cfg });
+    // eslint-disable-next-line global-require
+    const gates = require('./uat-gates.js').normalize(uatData);
+    if (gates) p.releaseGates = gates;
   }
   save(dir, p, `batch ready with ${p.order.length} ticket(s)`);
   out(`${pre.ready ? 'OK' : 'NOT READY'}: batch ${p.batch}, ${p.order.length} ticket(s), ${dir}`);
@@ -1310,6 +1315,21 @@ function command(cmd, args, dir, deps) {
       }
       save(dir, p, `write-ups: ${written} from ${path.relative(dir, from) || '.'}`);
       out(`OK: ${written} write-up(s) from ${rowsSeen} row file(s)${unknown ? `, ${unknown} file(s) for rows this batch does not have` : ''}`);
+      return 0;
+    }
+    case 'gates': {
+      // Re-read releaseGates from qc.uat.json (a batch keeps the gates it
+      // started with), then show each gate met or not.
+      // eslint-disable-next-line global-require
+      const gates = require('./uat-gates.js').normalize(require('./uat-prereqs.js').readUat(loadCfg().repoRoot || process.cwd()).data || {});
+      if (gates) p.releaseGates = gates;
+      else delete p.releaseGates;
+      save(dir, p, gates ? `release gates: ${gates.map(g => g.id).join(', ')}` : 'release gates removed');
+      // eslint-disable-next-line global-require
+      const results = require('./uat-dashboard.js').gatesFor(p, dir);
+      if (!results) { out(gates ? 'No journey rows in this batch: release gates apply to journey runs.' : 'No releaseGates in qc.uat.json: add "releaseGates": true for the six built-in gates.'); return 0; }
+      // eslint-disable-next-line global-require
+      out(require('./uat-gates.js').format(results));
       return 0;
     }
     case 'dashboard': {

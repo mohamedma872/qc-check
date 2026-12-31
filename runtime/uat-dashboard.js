@@ -431,7 +431,7 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 // The top of a journey run: can we release, how far testing is, the bugs by
 // what they mean for the release, and what to fix first.
-function releaseSection(p, overall, rows, live, names, open, CATEGORIES) {
+function releaseSection(p, overall, rows, live, names, open, CATEGORIES, gates = null) {
   const counted = rows.filter(r => r.state !== 'skipped');
   const total = counted.length;
   const n = st => counted.filter(r => r.state === st).length;
@@ -456,6 +456,7 @@ function releaseSection(p, overall, rows, live, names, open, CATEGORIES) {
     head = `Not yet. Testing is ${pct}% done.`;
     text = `So far ${plural(crit, 'bug')} ${crit === 1 ? 'blocks' : 'block'} the release and ${plural(maj, 'bug')} must be fixed. ${total - done} of ${total} checks still have to run, so this answer can still change.`;
   }
+  if (gates && gates.length && p.status === 'done') text = `${gates.filter(g => g.met).length} of ${plural(gates.length, 'release gate')} met. ${text}`;
   const seg = (st, color) => (n(st) ? `<span class="seg ${color}" style="width:${((n(st) / (total || 1)) * 100).toFixed(2)}%"></span>` : '');
   const legend = [['pass', 'ok', 'OK'], ['fail', 'bad', 'with a problem'], ['blocked', 'warn', "couldn't check"], ['none', 'muted', 'not yet']]
     .filter(([st]) => st !== 'blocked' || n(st)).map(([st, color, label]) => `<li><i class="${color}"></i>${n(st)} ${label}</li>`).join('');
@@ -479,11 +480,37 @@ function releaseSection(p, overall, rows, live, names, open, CATEGORIES) {
       <div class="sbar" role="img" aria-label="${esc(`${n('pass')} OK, ${n('fail')} with a problem, ${n('blocked')} could not check, ${n('none')} not yet`)}">${seg('pass', 'ok')}${seg('fail', 'bad')}${seg('blocked', 'warn')}</div>
       <ul class="slegend">${legend}</ul>
     </div>
-  </section>
+  </section>${gatesSection(p, gates)}
   <section class="card bugs" id="bugs">
     <div class="bhead"><h2>${plural(groups.length, 'bug')} found</h2><span class="meta">${shared ? `A bug seen on more than one phone or language counts once (${shared} ${shared === 1 ? 'is' : 'are'})` : 'Each bug counts once'}</span></div>
     <div class="bugcards">${card('critical', crit, 'Crash, lost money, a journey that can’t finish')}${card('major', maj, 'Works, but wrong for the customer')}${card('minor', min, 'Text, layout, tracking gaps')}</div>
     ${fix ? `<h3>Fix first</h3><ul class="fixlist">${fix}</ul><a class="more" href="#issues">All ${plural(groups.length, 'bug')}, with screenshots</a>` : ''}
+  </section>`;
+}
+
+// Release gates (qc.uat.json releaseGates, saved into progress.json): each
+// rule met or not, with the reason. They sit under the answer and never change it.
+function gateResults(p, { rows, live, issues, open, dir, names }) {
+  if (!rows.length || !Array.isArray(p.releaseGates) || !p.releaseGates.length) return null;
+  // eslint-disable-next-line global-require
+  return require('./uat-gates.js').evaluate(p.releaseGates, {
+    rows, groups: bugGroups(live, names), issues, open, dir, names,
+    platformName: pl => osNames[pl] || platform(pl),
+    journeyOf: i => issueRow(i).split(':')[0],
+    titleOf: i => issueParts(i, names).title,
+    dateOf: when,
+  });
+}
+
+function gatesSection(p, gates) {
+  if (!gates) return '';
+  const met = gates.filter(g => g.met).length;
+  const all = met === gates.length;
+  return `
+  <section class="card gates" id="gates">
+    <div class="bhead"><h2>Release gates</h2><span class="pill ${all ? 'ok' : 'bad'}">${met} of ${gates.length} met${p.status === 'done' ? '' : ' so far'}</span></div>
+    <p class="meta">The rules a release must meet, agreed once in qc.uat.json and judged the same way on every run.</p>
+    <ul class="gatelist">${gates.map(g => `<li class="${g.met ? 'met' : 'unmet'}"><i aria-hidden="true">${g.met ? '✓' : '✕'}</i><strong>${esc(g.label)}<span class="sr"> (${g.met ? 'met' : 'not met'})</span></strong><span class="why">${esc(g.value)}</span></li>`).join('')}</ul>
   </section>`;
 }
 
@@ -768,6 +795,24 @@ function counters(c, rows) {
   return [['ok', c.accepted, 'Passed'], ['bad', c.rejected, 'Failed'], ['warn', c.needsHuman, 'Needs your decision'], ['run', c.running, 'Testing'], ['muted', c.queued, 'Not started']];
 }
 
+// Open problems (not set aside, not on a skipped journey): all of them, and
+// the live ones - the same count as the Problems found heading, with their proof.
+function openProblems(p, dir, issueSkipped) {
+  const all = p.order.flatMap(k => p.tickets[k].issues.filter(i => !i.waived && !issueSkipped(p.tickets[k], i)).map(i => ({ ...i, ticket: k })));
+  const live = all.filter(i => !dir || ((i.evidence || []).length && i.evidence.every(rel => fs.existsSync(path.join(dir, rel)))));
+  return { all, live };
+}
+
+// The release gates of a batch, for `uat.js gates`: null when it has none.
+function gatesFor(p, dir) {
+  // eslint-disable-next-line global-require
+  const { issueSkipped } = require('./uat.js');
+  useDevices(dir);
+  const { live, all } = openProblems(p, dir, issueSkipped);
+  const open = p.needs.filter(n => !n.resolved);
+  return gateResults(p, { rows: journeyData(p, dir), live, issues: all, open, dir, names: journeyNames(p) });
+}
+
 function render(p, { dir = null, live = false, record = false } = {}) {
   // eslint-disable-next-line global-require
   const { counts, overallOf, CATEGORIES, jiraDraft, issueSkipped } = require('./uat.js');
@@ -776,11 +821,10 @@ function render(p, { dir = null, live = false, record = false } = {}) {
   const open = p.needs.map((n, i) => ({ ...n, n: i + 1 })).filter(n => !n.resolved);
   const box = lightboxes();
   const devices = useDevices(dir);
-  // The same count as the Problems found heading: open, with their proof.
-  const liveIssues = p.order.flatMap(k => p.tickets[k].issues.filter(i => !i.waived && !issueSkipped(p.tickets[k], i)
-    && (!dir || ((i.evidence || []).length && i.evidence.every(rel => fs.existsSync(path.join(dir, rel)))))).map(i => ({ ...i, ticket: k })));
+  const { live: liveIssues, all: openIssues } = openProblems(p, dir, issueSkipped);
   const names = journeyNames(p);
   const rows = journeyData(p, dir);
+  const gates = gateResults(p, { rows, live: liveIssues, issues: openIssues, open, dir, names });
   const status = statusOf(p, overall, c, rows, open.length);
   const app = p.order.map(k => p.tickets[k].app).find(Boolean) || '';
   const tickets = p.order.filter(k => !isLocal(k));
@@ -796,7 +840,7 @@ function render(p, { dir = null, live = false, record = false } = {}) {
   const refresh = p.status === 'done' ? '' : `<meta http-equiv="refresh" content="${live ? 10 : 30}">`;
   const body = [
     setupBlocker(p),
-    rows.length ? releaseSection(p, overall, rows, liveIssues, names, open.length, CATEGORIES) : `<section class="status ${status.cls}" id="summary">
+    rows.length ? releaseSection(p, overall, rows, liveIssues, names, open.length, CATEGORIES, gates) : `<section class="status ${status.cls}" id="summary">
       <div><h2>${esc(status.title)}</h2><p>${esc(status.text)}</p>
       ${status.pct != null ? `<div class="bar" role="progressbar" aria-valuenow="${status.pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${status.pct}%"></span></div>` : ''}</div>
       <div class="counters" aria-label="Totals">${counters(c, rows).map(([cls, v, label]) => `<div class="counter ${cls}"><b>${v}</b>${esc(label)}</div>`).join('')}</div>
@@ -902,6 +946,20 @@ ${refresh}
   .bugcard.critical.has { background:var(--bad-bg); border-color:var(--bad); } .bugcard.critical.has b { color:var(--bad); }
   .bugcard.major.has { background:var(--warn-bg); } .bugcard.major.has b { color:var(--warn); }
   .bugcard:hover { border-color:var(--run); }
+  .gates .bhead { display:flex; flex-wrap:wrap; gap:6px 16px; align-items:baseline; justify-content:space-between; }
+  .gates .bhead h2 { margin:0; }
+  .pill.ok { background:var(--ok-bg); color:var(--ok); }
+  .pill.bad { background:var(--bad-bg); color:var(--bad); }
+  .gatelist { list-style:none; padding:0; margin:8px 0 0; }
+  .gatelist li { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; padding:9px 0; border-top:1px solid var(--line); }
+  .gatelist li:first-child { border-top:0; }
+  .gatelist i { font-style:normal; font-weight:700; width:22px; height:22px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; font-size:12px; flex:none; }
+  .gatelist .met i { background:var(--ok-bg); color:var(--ok); }
+  .gatelist .unmet i { background:var(--bad-bg); color:var(--bad); }
+  .gatelist strong { flex:1 1 260px; }
+  .gatelist .why { color:var(--muted); }
+  .gatelist .unmet .why { color:var(--bad); }
+  .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
   .fixlist { list-style:none; padding:0; margin:6px 0 10px; display:grid; gap:8px; }
   .fix { display:flex; gap:12px; align-items:flex-start; padding:10px 12px; border-radius:10px; background:var(--bg); }
   .fix.critical { background:var(--bad-bg); } .fix.major { background:var(--warn-bg); }
@@ -1098,4 +1156,4 @@ ${refresh}
 `;
 }
 
-module.exports = { bugGroups, issueRow, rowData, render, esc, href, collectShots, humanize, language, place, platform, testedOn, useDevices, deviceLine, when, journeyData, journeyNames, issueParts, statusOf, counters, STATUS, SEVERITY, AXIS, IMAGE, VIDEO, isLocal };
+module.exports = { gatesFor, bugGroups, issueRow, rowData, render, esc, href, collectShots, humanize, language, place, platform, testedOn, useDevices, deviceLine, when, journeyData, journeyNames, issueParts, statusOf, counters, STATUS, SEVERITY, AXIS, IMAGE, VIDEO, isLocal };
