@@ -28,6 +28,7 @@
     "adjustTokensFile": "",
     "debugAccess": "Analytics owner checks the debug view on request"
   },
+  "releaseGates": true,
   "criticalJourneys": [
     { "id": "checkout", "name": "Product to purchase", "funnel": "checkout", "steps": ["open a product", "add to cart", "check out", "pay", "see the order"] },
     { "id": "sign-up", "name": "New customer sign up", "funnel": "sign-up", "steps": ["open the app logged out", "sign up with a phone number", "verify the OTP"] },

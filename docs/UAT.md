@@ -421,6 +421,45 @@ run id, so an older run is never overwritten.
 The overall result in `report.md` is **PASS** when every ticket is accepted,
 **FAIL** when any ticket is rejected, and **BLOCKED** otherwise.
 
+### Release gates
+
+Release gates are the rules a release must meet, agreed once and judged the
+same way on every journey run. Turn them on in `qc.uat.json`:
+
+```json
+"releaseGates": true
+```
+
+That gives the six built-in gates. To pick or reword them, list them instead:
+
+```json
+"releaseGates": [
+  "bugs",
+  "ran",
+  { "id": "platforms", "platforms": ["android", "ios"] },
+  { "id": "journeys", "journeys": ["checkout-card", "checkout-tamara"], "label": "Checkout and payment journeys pass" },
+  "evidence",
+  "questions"
+]
+```
+
+| Gate | Met when |
+|---|---|
+| `bugs` | no open bug blocks the release (critical) or must be fixed (major) |
+| `ran` | every planned check ran: none left, none that couldn't be checked |
+| `platforms` | each platform ran at least one check (default: the platforms in the plan) |
+| `journeys` | these journeys ran everywhere with no blocking or must-fix bug (default: the funnels of `criticalJourneys`) |
+| `evidence` | every open problem has its screenshots in the batch folder |
+| `questions` | no question for the team is still open |
+
+The dashboard shows them under "Can we release?", each met or not with the
+reason, and puts the count in front of the answer ("3 of 6 release gates
+met"). Gates never change the verdict.
+
+A batch keeps the gates it started with. After you change `qc.uat.json`, or to
+add gates to an older run, run `node qc/uat.js gates`. It saves the gates into
+the batch, rebuilds the dashboard and prints each gate met or not.
+
 ### Each result, written up like a Jira issue
 
 On the dashboard, each journey's "How it works" and "How it looks" result

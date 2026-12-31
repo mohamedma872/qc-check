@@ -250,6 +250,11 @@ shows everything the report holds, plus every screenshot and recording in the
 batch folder, grouped by ticket and labelled with the check or issue it
 proves.
 
+When `qc.uat.json` has `releaseGates`, the dashboard also shows each release
+gate met or not under "Can we release?". Gates never change a verdict. A batch
+keeps the gates it started with: `node qc/uat.js gates` re-reads them and prints
+each gate met or not. Report gates as they are; never edit them to pass.
+
 To share the run, `node qc/uat.js export --for product|qa|all`, or the Share
 buttons on the live dashboard:
 
